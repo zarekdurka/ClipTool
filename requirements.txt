@@ -1,0 +1,6 @@
+customtkinter
+pystray
+pillow
+numpy
+pyaudiowpatch
+pyinstaller
