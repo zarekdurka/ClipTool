@@ -166,6 +166,10 @@ class App:
                      font=ctk.CTkFont(FONT, 22, "bold")).pack(side="left")
         ctk.CTkLabel(head, text="настройки", text_color=MUTED,
                      font=ctk.CTkFont(FONT, 13)).pack(side="left", padx=(10, 0), pady=(6, 0))
+        ctk.CTkButton(
+            head, text="🎬 Библиотека клипов", command=self.open_library, height=30,
+            fg_color=FIELD, hover_color=FIELD_HOVER, text_color=TEXT,
+            font=ctk.CTkFont(FONT, 12)).pack(side="right")
 
         quick = ctk.CTkFrame(root, fg_color=CARD, corner_radius=12)
         quick.pack(fill="x", padx=18, pady=(0, 10))
@@ -501,6 +505,30 @@ class App:
             self.engine.start()
         self.update_replay_controls()
         self.set_status(f"✓ Сохранено. Звук: {self.engine.audio_status}", OK)
+
+    def open_library(self):
+        if getattr(self, "library_win", None) is not None and self.library_win.winfo_exists():
+            self.library_win.lift()
+            self.library_win.focus_force()
+            return
+        import cliptool_library
+        # главное окно прячем, пока открыта библиотека; кнопка "Главное меню" вернёт его.
+        # Если оно и так было скрыто (библиотеку открыли из трея), оно не всплывает.
+        was_visible = self.root.state() != "withdrawn"
+
+        def back():
+            if was_visible:
+                try:
+                    self.root.deiconify()
+                    self.root.lift()
+                    self.root.focus_force()
+                except tk.TclError:
+                    pass  # программа уже закрывается
+
+        self.library_win = cliptool_library.open_library(
+            self.root, self.cfg, self.engine.ffmpeg, on_close=back)
+        if was_visible:
+            self.root.withdraw()
 
     def close(self):
         if self.hotkey:

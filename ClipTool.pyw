@@ -40,8 +40,6 @@ class Log:
         self.file.write(text)
         if text.startswith("[!]"):
             events.put(("error", text[3:].strip()))
-        elif text.startswith("[start]"):
-            events.put(("saving", None))
         elif text.startswith("[ok]"):
             events.put(("saved", None))
         return len(text)
@@ -98,11 +96,7 @@ def show_toast(root, text="Клип сохранён", ms=2000):
 
     user32 = ctypes.windll.user32
     before = user32.GetForegroundWindow()
-    old = getattr(root, "_toast", None)
-    if old is not None and old.winfo_exists():
-        old.destroy()  # новое окошко заменяет предыдущее
     win = tk.Toplevel(root)
-    root._toast = win
     win.withdraw()
     win.overrideredirect(True)
     win.attributes("-topmost", True)
@@ -257,6 +251,8 @@ def run():
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Открыть папку клипов",
                              lambda: events.put(("folder", None))),
+            pystray.MenuItem("Библиотека клипов",
+                             lambda: events.put(("library", None))),
             pystray.MenuItem("Все настройки...", lambda: events.put(("show", None)), default=True),
             pystray.MenuItem("Выход", lambda: events.put(("quit", None))),
         )
@@ -294,11 +290,9 @@ def run():
                 folder = app.cfg.get("save_dir", str(Path.home() / "Videos"))
                 Path(folder).mkdir(parents=True, exist_ok=True)
                 os.startfile(folder)
-            elif kind == "saving":
-                try:
-                    show_toast(root, "Сохраняю клип...", 1500)
-                except Exception:
-                    print(traceback.format_exc())
+            elif kind == "library":
+                show()  # окно настроек тоже показываем - библиотека открывается поверх него
+                app.open_library()
             elif kind == "saved":
                 try:
                     show_toast(root)

@@ -38,8 +38,7 @@ LOG_PATH = DATA / "ffmpeg.log"
 # Буфер лежит во временной папке, НЕ в OneDrive, чтобы облако не синхронизировало сегменты
 BUF = Path(tempfile.gettempdir()) / "ClipTool_buffer"
 SEG_SECONDS = 1
-END_CUT = 0.55  # сколько срезать с конца: чем меньше, тем позже кончается клип
-BOTH_EXTRA = 0.4  # на сколько секунд позже кончается клип с двух мониторов
+END_CUT = 0.55  # было 1.55, срезало слишком много с конца - уменьшено на 1 секунду
 
 # Кодировщики видео по порядку предпочтения: сначала аппаратные (быстрее, не грузят
 # процессор), в конце программный libx264, который работает вообще на любом ПК.
@@ -430,8 +429,7 @@ class Recorder:
             vf = (f"ddagrab=output_idx={output_idx}:framerate={c['fps']}"
                   f":draw_mouse={draw_mouse},"
                   f"hwdownload,format=bgra,scale=-2:{c['height']},format=nv12")
-            # кадры прямо из видеокарты отдаём только NVIDIA, остальным через память
-            if c["height"] >= 1080 and self.encoders[self.enc_i][0] == "h264_nvenc":
+            if c["height"] >= 1080:
                 vf = vf.split(",")[0]  # для одного экрана сохраняем прежний быстрый путь
             inputs = ["-f", "lavfi", "-i", vf]
         enc_name, enc_args = self.encoders[self.enc_i]
@@ -534,7 +532,6 @@ class Recorder:
         try:
             # ждём, пока допишется кусок с моментом нажатия, чтобы конец не обрезался
             pressed = time.time()
-            print("[start]")
             time.sleep(0.3)
             current = max((seg_index(f) for f in BUF.glob("seg_*.ts")), default=-1)
             deadline = time.time() + 3
@@ -548,10 +545,7 @@ class Recorder:
                 print("[!] нет нового видео с момента прошлого клипа, подожди пару секунд")
                 return
             seg_end = segs[-1].stat().st_mtime  # момент, где кончается последний кусок
-            end_cut = END_CUT
-            if str(self.cfg.get("monitor_mode")) == "both":
-                end_cut -= BOTH_EXTRA
-            extra = max(seg_end - (pressed + 0.3) + end_cut, 0)  # лишнее в конце
+            extra = max(seg_end - (pressed + 0.3) + END_CUT, 0)  # лишнее в конце
             end_ts = seg_end - extra
             length = max(len(segs) * SEG_SECONDS - extra, 0.5)
             print(f"замер: кусков {len(segs)}, после нажатия {seg_end - pressed:.2f}, "
