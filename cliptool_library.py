@@ -255,6 +255,8 @@ class FrameWorker(threading.Thread):
         self.deliver = deliver          # deliver(path, rgb_array) - вызывается из потока
         self.cond = threading.Condition()
         self.req = None
+        self.generation = 0
+        self.next_frame = 0
         self.stop_flag = False
         self.cap_lock = threading.Lock()
         self.cap = None
@@ -263,15 +265,16 @@ class FrameWorker(threading.Thread):
         self.size = (PREVIEW_W, PREVIEW_H)   # во сколько уменьшать кадр (в полноэкране больше)
         self.view = (1.0, 0.5, 0.5)           # приближение: (масштаб, центр_x, центр_y)
 
-    def request(self, path, t):
+    def request(self, path, t, playing=False):
         with self.cond:
-            self.req = (path, t)
+            self.req = (path, t, playing, self.generation)
             self.cond.notify()
 
     def release(self):
         """Закрывает файл (перед удалением/переименованием - Windows не даст иначе)."""
         with self.cond:
             self.req = None
+            self.generation += 1
         with self.cap_lock:
             self._close()
 
@@ -297,20 +300,33 @@ class FrameWorker(threading.Thread):
                     self.cond.wait()
                 if self.stop_flag:
                     break
-                path, t = self.req
+                path, t, playing, generation = self.req
                 self.req = None
             arr = None
             with self.cap_lock:
+                with self.cond:
+                    if self.stop_flag or generation != self.generation:
+                        continue
                 try:
                     if self.cap_path != path:
                         self._close()
                         self.cap = cv2.VideoCapture(str(path))
                         self.cap_path = path
+                        self.next_frame = 0
                         fps = self.cap.get(cv2.CAP_PROP_FPS)
                         self.fps = fps if fps and 1 < fps < 241 else 30.0
                     if self.cap.isOpened():
-                        self.cap.set(cv2.CAP_PROP_POS_FRAMES, max(int(t * self.fps), 0))
+                        target = max(int(t * self.fps), 0)
+                        if playing and target == self.next_frame - 1:
+                            continue
+                        delta = target - self.next_frame
+                        if delta < 0 or delta > 5:
+                            self.cap.set(cv2.CAP_PROP_POS_FRAMES, target)
+                        else:
+                            for _ in range(delta):
+                                self.cap.grab()
                         ok, frame = self.cap.read()
+                        self.next_frame = target + 1
                         if ok:
                             arr = small_rgb(frame, *self.size, view=self.view)
                 except Exception:
@@ -449,9 +465,6 @@ class ClipLibrary(ctk.CTkToplevel):
         self.selected_clip_btn = None
 
         # воспроизведение
-        self.cap = None            # для просмотра (Play); перемотка идёт через FrameWorker
-        self.fps = 30.0
-        self.next_idx = 0
         self.playing = False
         self.resume_after = False  # играли, пока тянули палочку - продолжить после отпускания
         self.pos = 0.0
@@ -770,14 +783,17 @@ class ClipLibrary(ctk.CTkToplevel):
     def select_clip(self, path, btn=None):
         self.pause()
         self.slider.disable()
+        if self.worker is not None:
+            self.worker.release()
         self.resume_after = False
         paint(self.selected_clip_btn, "transparent")
         self.selected_clip_btn = None
         if btn is not None and alive(btn):
             paint(btn, FIELD_HOVER)
             self.selected_clip_btn = btn
-        self.close_capture()
         self.current_path = path
+        self.preview.configure(image="", text="Загрузка…")
+        self.preview.image = None
         self.audio = None
         self.name_label.configure(text=path.name)
         self.name_var.set(path.stem)
@@ -788,9 +804,10 @@ class ClipLibrary(ctk.CTkToplevel):
     def reset_player(self):
         self.pause()
         self.current_path = None
+        if self.worker is not None:
+            self.worker.release()
         self.highlight_tiles()
         self.audio = None
-        self.close_capture()
         self.slider.disable()
         self.preview.configure(image="", text="нет превью")
         self.preview.image = None
@@ -820,6 +837,7 @@ class ClipLibrary(ctk.CTkToplevel):
         if self.closed or path != self.current_path:
             return  # пока считали, выбрали другой клип
         if dur <= 0:
+            self.preview.configure(text="Нет предпросмотра")
             self.status.configure(text="Не удалось прочитать видео", text_color=ERROR)
             return
         self.current_duration = dur
@@ -860,13 +878,13 @@ class ClipLibrary(ctk.CTkToplevel):
     def request_frame(self, t):
         """Показать кадр на позиции t. Декодирует отдельный поток, интерфейс не тормозит."""
         if self.worker is not None and self.current_path is not None:
-            self.worker.request(self.current_path, t)
+            self.worker.request(self.current_path, t, playing=self.playing)
 
     def _deliver_frame(self, path, arr):
         self._call_later(lambda: self._show_image(path, arr))
 
     def _show_image(self, path, arr):
-        if self.closed or path != self.current_path or self.playing:
+        if self.closed or path != self.current_path:
             return
         try:
             photo = ImageTk.PhotoImage(Image.fromarray(arr))
@@ -876,40 +894,6 @@ class ClipLibrary(ctk.CTkToplevel):
         except Exception:
             pass
 
-    def open_capture(self, path):
-        self.close_capture()
-        if cv2 is not None:
-            try:
-                self.cap = cv2.VideoCapture(str(path))
-                fps = self.cap.get(cv2.CAP_PROP_FPS)
-                self.fps = fps if fps and 1 < fps < 241 else 30.0
-                self.next_idx = 0
-            except Exception:
-                self.cap = None
-
-    def close_capture(self):
-        if self.cap is not None:
-            try:
-                self.cap.release()
-            except Exception:
-                pass
-            self.cap = None
-
-    def seek_video(self, t):
-        if self.cap is None or not self.cap.isOpened():
-            return
-        idx = max(int(t * self.fps), 0)
-        self.cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
-        self.next_idx = idx
-
-    def display(self, frame):
-        arr = small_rgb(frame, *self.preview_size, view=self.view_state)
-        self.img_size = (arr.shape[1], arr.shape[0])
-        photo = ImageTk.PhotoImage(Image.fromarray(arr))
-        self.preview.configure(image=photo, text="")
-        self.preview.image = photo
-
-    # ---------- ручки и перемотка ----------
     def update_labels(self):
         s, e = self.slider.start, self.slider.end
         self.start_label.configure(text=f"Начало: {fmt(s)}")
@@ -1146,11 +1130,8 @@ class ClipLibrary(ctk.CTkToplevel):
         s, e = self.slider.start, self.slider.end
         if self.pos < s or self.pos >= e - 0.05:
             self.pos = s
-        if self.cap is None:
-            self.open_capture(self.current_path)
         self.playing = True
         self.play_btn.configure(text="⏸")
-        self.seek_video(self.pos)
         self.start_audio(self.pos)
         self.begin_clock(self.pos)
         self.tick()
@@ -1182,31 +1163,11 @@ class ClipLibrary(ctk.CTkToplevel):
             self.update_labels()
             self.request_frame(self.pos)
             return
-        self.advance_video(t)
+        self.request_frame(t)
         self.pos = t
         self.slider.set_head(t)
         self.time_label.configure(text=f"{t:.1f} / {self.current_duration:.1f} сек")
-        self.tick_job = self.after(8, self.tick)
-
-    def advance_video(self, t):
-        if cv2 is None or Image is None or self.cap is None or not self.cap.isOpened():
-            return
-        try:
-            target = int(t * self.fps)
-            if target < self.next_idx:
-                return  # новый кадр ещё не нужен
-            if target - self.next_idx > self.fps * 0.7:
-                self.seek_video(t)  # сильно отстали - проще перепрыгнуть
-            else:
-                while self.next_idx < target:
-                    self.cap.grab()
-                    self.next_idx += 1
-            ok, frame = self.cap.read()
-            self.next_idx += 1
-            if ok:
-                self.display(frame)
-        except Exception:
-            pass
+        self.tick_job = self.after(16, self.tick)
 
     # ---------- звук (только для тебя, в файл не попадает) ----------
     def gain(self):
@@ -1473,7 +1434,6 @@ class ClipLibrary(ctk.CTkToplevel):
     def release_files(self):
         """Закрывает все открытые нами файлы (иначе Windows не даст переименовать/удалить)."""
         self.pause()
-        self.close_capture()
         if self.worker is not None:
             self.worker.release()
 
@@ -1642,7 +1602,6 @@ class ClipLibrary(ctk.CTkToplevel):
                     self.after_cancel(job)
                 except Exception:
                     pass
-        self.close_capture()
         if self.worker is not None:
             self.worker.stop()
         try:

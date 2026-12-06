@@ -17,7 +17,8 @@ import cliptool as core
 from audio_buffer import AudioBuffer
 
 # при изменении этих настроек запись нужно перезапустить
-RESTART_KEYS = ("clip_seconds", "height", "fps", "bitrate_kbps", "monitor_mode")
+RESTART_KEYS = ("clip_seconds", "height", "fps", "bitrate_kbps", "monitor_mode",
+                "mic_device", "system_device")
 KEYS = ["Ё"] + [f"F{i}" for i in range(1, 25)] + list("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
 
 # ---- оформление ----
@@ -94,7 +95,7 @@ class Engine:
         self.start_error = False
         self.audio = AudioBuffer(keep_seconds=self.cfg["clip_seconds"] + 30)
         try:
-            self.audio.start()
+            self.audio.start(self.cfg["system_device"], self.cfg["mic_device"])
         except Exception as e:
             print(f"[!] звук не запустился: {e}")
         self.audio_status = (f"микрофон {'да' if self.audio.has_mic else 'НЕТ'}, "
@@ -124,13 +125,14 @@ class Engine:
                 self.keeper = None
 
     def save(self):
+        pressed = time.monotonic()
         rec = self.rec
         if rec and rec.status == "recording" and not rec.stop_flag:
             self.exports = [job for job in self.exports if job.is_alive()]
             if self.exports:
                 return
             game = core.foreground_game(self.cfg)
-            job = threading.Thread(target=rec.save_clip, args=(game,))
+            job = threading.Thread(target=rec.save_clip, args=(game, pressed))
             self.exports.append(job)
             job.start()
 
@@ -316,6 +318,30 @@ class App:
         self.beep = tk.BooleanVar(value=self.cfg["beep_on_save"])
         switch(f, "Писк при сохранении клипа", self.beep).grid(
             row=5, column=0, columnspan=2, sticky="w", padx=6, pady=(24, 0))
+
+        default = "По умолчанию в Windows"
+        try:
+            systems, mics = AudioBuffer.device_names()
+        except (OSError, ValueError, RuntimeError):
+            systems, mics = [], []
+        self.audio_devices = {}
+        for row, name, title, devices in (
+            (6, "system_device", "Источник системного звука", systems),
+            (8, "mic_device", "Микрофон", mics),
+        ):
+            current = self.cfg[name]
+            choices = [default, *devices]
+            if current and current not in choices:
+                choices.append(current)
+            var = tk.StringVar(value=current or default)
+            self.audio_devices[name] = (var, default)
+            label(f, title).grid(row=row, column=0, sticky="w", padx=6, pady=(12, 0))
+            combo(f, var, choices, width=350, state="readonly").grid(
+                row=row + 1, column=0, columnspan=2, sticky="w", padx=6)
+        self.audio_offset = tk.StringVar(value=str(self.cfg["audio_offset_ms"]))
+        label(f, "Сдвиг звука, мс").grid(row=10, column=0, sticky="w", padx=6, pady=(12, 0))
+        ctk.CTkEntry(f, textvariable=self.audio_offset, width=100).grid(
+            row=11, column=0, sticky="w", padx=6)
 
     def build_general(self, f):
         cfg = self.cfg
@@ -527,6 +553,17 @@ class App:
 
         for name, var in self.volumes.items():
             new[name] = int(round(var.get()))
+        for name, (var, default) in self.audio_devices.items():
+            value = var.get()
+            new[name] = "" if value == default else value
+        try:
+            offset = int(self.audio_offset.get())
+        except ValueError:
+            raise ValueError("Сдвиг звука: нужно целое число в миллисекундах") from None
+        low, high = limits["audio_offset_ms"]
+        if not low <= offset <= high:
+            raise ValueError(f"Сдвиг звука: число от {low} до {high} мс")
+        new["audio_offset_ms"] = offset
         new["continue_from_last_clip"] = self.cont.get()
         new["beep_on_save"] = self.beep.get()
         new["replay_enabled"] = bool(self.replay_enabled.get())

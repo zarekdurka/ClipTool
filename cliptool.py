@@ -7,6 +7,7 @@ ClipTool, часть 3: ядро + звук.
 - клип кладётся в <папка сохранения>\<название игры>\ДД.ММ.ГГГГ ЧЧ-ММ-СС.mp4
 Настройки пока в config.json (окно настроек будет в следующей части).
 """
+import csv
 import ctypes
 import ctypes.wintypes as wt
 import json
@@ -38,7 +39,7 @@ CONFIG_PATH = DATA / "config.json"
 LOG_PATH = DATA / "ffmpeg.log"
 # Буфер лежит во временной папке, НЕ в OneDrive, чтобы облако не синхронизировало сегменты
 SEG_SECONDS = 1
-END_CUT = 0.55  # было 1.55, срезало слишком много с конца - уменьшено на 1 секунду
+SEGMENT_STALL_SECONDS = 8
 
 # Кодировщики видео по порядку предпочтения: сначала аппаратные (быстрее, не грузят
 # процессор), в конце программный libx264, который работает вообще на любом ПК.
@@ -69,6 +70,8 @@ DEFAULTS = {
     # имя процесса (без .exe, мелкими буквами) -> название папки
     "games": {"cs2": "Counter-Strike 2"},
     # громкость в процентах: 100 как есть, 50 тише, 150 громче
+    "mic_device": "",
+    "system_device": "",
     "mic_volume": 100,
     "system_volume": 100,
     # сдвиг звука в миллисекундах, если расходится с картинкой
@@ -381,6 +384,9 @@ class Recorder:
         self.buffer_lock = threading.Lock()
         self.buffer = None
         self.generation = 0
+        self.media_origin = None
+        self.progress_index = -1
+        self.progress_at = 0.0
         self.status = "starting"
         self.save_lock = threading.Lock()
         self.last_index = -1  # номер последнего сегмента, вошедшего в сохранённый клип
@@ -458,16 +464,44 @@ class Recorder:
             "-g", str(c["fps"]), "-bf", "0",
             "-f", "segment", "-segment_time", str(SEG_SECONDS),
             "-segment_format", "mpegts",
+            "-segment_list_type", "csv",
+            "-segment_list_size", str(self.segment_limit),
+            "-segment_list", str(self.buffer / "segments.csv"),
             str(self.buffer / "seg_%06d.ts"),
         ]
+
+    @property
+    def segment_limit(self):
+        return self.cfg["clip_seconds"] // SEG_SECONDS + 4
+
+    def closed_segments(self):
+        try:
+            rows = (self.buffer / "segments.csv").read_text(encoding="utf-8").splitlines()
+        except (FileNotFoundError, PermissionError):
+            return []
+        segments = []
+        for row in csv.reader(rows):
+            try:
+                name, first, last = row
+                path = self.buffer / Path(name).name
+                start, end = float(first), float(last)
+                if start < end and path.is_file():
+                    segments.append((path, start, end))
+            except ValueError:
+                continue
+        return segments
 
     def start_ffmpeg(self):
         self.last_index = -1
         self.generation += 1
         self.status = "starting"
         self.started = time.monotonic()
+        self.media_origin = None
+        self.progress_index = -1
+        self.progress_at = self.started
         if self.buffer is None:
             self.buffer = Path(tempfile.mkdtemp(prefix="ClipTool_buffer_"))
+        (self.buffer / "segments.csv").unlink(missing_ok=True)
         for path in self.buffer.glob("seg_*.ts"):
             path.unlink(missing_ok=True)
         with open(LOG_PATH, "a", encoding="utf-8", errors="replace") as log:
@@ -478,12 +512,11 @@ class Recorder:
                 creationflags=0x08000000)
 
     def keeper(self):
-        keep = int(self.cfg["clip_seconds"] / SEG_SECONDS) + 4
         try:
             while not self.stop_flag:
                 if self.proc.poll() is not None:
                     self.status = "restarting"
-                    self.quick_fails = self.quick_fails + 1 if time.monotonic() - self.started < 8 else 0
+                    self.quick_fails += 1
                     if self.quick_fails >= 2:
                         if self.enc_i + 1 == len(self.encoders):
                             raise RuntimeError("Не удалось запустить ни один оставшийся кодировщик")
@@ -499,19 +532,36 @@ class Recorder:
                 with self.buffer_lock:
                     if self.stop_flag:
                         return
-                    segs = sorted(self.buffer.glob("seg_*.ts"))
-                    if len(segs) > 1 and self.proc.poll() is None:
-                        self.status = "recording"
-                        if not self.encoder_confirmed and time.monotonic() - self.started > 10:
-                            self.encoder_confirmed = True
-                            self.cfg["video_encoder"] = self.encoders[self.enc_i][0]
-                    for path in segs[:-keep]:
-                        try:
-                            path.unlink(missing_ok=True)
-                        except OSError:
-                            pass
-                self.stopped.wait(0.5)
-        except (OSError, RuntimeError) as e:
+                    now = time.monotonic()
+                    segments = self.closed_segments()
+                    if segments:
+                        path, _, end = segments[-1]
+                        index = seg_index(path)
+                        if index != self.progress_index:
+                            if self.media_origin is None:
+                                self.media_origin = now - end
+                            self.progress_at = now
+                            self.progress_index = index
+                            self.status = "recording"
+                            # CSV holds a bounded rolling list. Only prune older files.
+                            oldest = seg_index(segments[0][0])
+                            for path in self.buffer.glob("seg_*.ts"):
+                                if seg_index(path) < oldest:
+                                    try:
+                                        path.unlink(missing_ok=True)
+                                    except OSError:
+                                        pass
+                        if now - self.started > 10 and now - self.progress_at < 2:
+                            self.quick_fails = 0
+                            if not self.encoder_confirmed:
+                                self.encoder_confirmed = True
+                                self.cfg["video_encoder"] = self.encoders[self.enc_i][0]
+                    if now - self.progress_at > SEGMENT_STALL_SECONDS:
+                        self.status = "restarting"
+                        self.proc.kill()
+                        self.proc.wait(timeout=3)
+                self.stopped.wait(0.05 if self.media_origin is None else 0.25)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as e:
             self.status = "error"
             print(f"[!] Ошибка записи: {e}. Подробности: {LOG_PATH}")
 
@@ -535,6 +585,10 @@ class Recorder:
 
     def add_audio(self, silent, out, end_ts, cfg):
         """Приклеивает звук. Если не вышло, сохраняет клип без звука."""
+        if not (self.audio.has_system or self.audio.has_mic):
+            print("[!] Клип сохранён без звука: нет доступных аудиоисточников.")
+            shutil.copyfile(silent, out)
+            return
         try:
             dur = probe_duration(str(silent), ffmpeg=self.ffmpeg)
             self.audio.mux(
@@ -546,54 +600,66 @@ class Recorder:
             print(f"[!] Клип сохранится без звука: {e}")
             shutil.copyfile(silent, out)
 
-    def save_clip(self, game):
+    def save_clip(self, game, pressed=None):
+        if pressed is None:
+            pressed = time.monotonic()
         if not self.save_lock.acquire(blocking=False):
             return
         try:
-            self._save_clip(game)
+            self._save_clip(game, pressed)
         except (OSError, ValueError, subprocess.SubprocessError) as e:
             print(f"[!] Не удалось сохранить клип: {e}")
         finally:
             self.save_lock.release()
 
-    def _save_clip(self, game):
-        pressed = time.time()
+    def _save_clip(self, game, pressed):
         cfg = self.cfg.copy()
         with self.buffer_lock:
-            if self.stop_flag or self.status != "recording":
+            if self.stop_flag or self.status != "recording" or self.media_origin is None:
                 return
-            buffer = self.buffer
             generation = self.generation
-            current = max((seg_index(p) for p in buffer.glob("seg_*.ts")), default=-1)
-        deadline = time.monotonic() + 2
-        while not (buffer / f"seg_{current + 1:06d}.ts").exists():
-            if time.monotonic() >= deadline or self.stopped.wait(0.05):
-                break
+            target = pressed - self.media_origin
 
+        deadline = time.monotonic() + 2
         with tempfile.TemporaryDirectory(prefix="ClipTool_export_") as folder:
             temp = Path(folder)
-            with self.buffer_lock:
-                if self.stop_flag or generation != self.generation:
-                    return
-                available = sorted(buffer.glob("seg_*.ts"))
-                lower = self.last_index if cfg["continue_from_last_clip"] else -1
-                segs = [p for p in available[:-1] if lower < seg_index(p) <= current]
-                segs = segs[-(cfg["clip_seconds"] // SEG_SECONDS):]
-                if not segs:
-                    print("[!] Нет нового видео. Подождите пару секунд.")
-                    return
-                seg_end = segs[-1].stat().st_mtime
-                for path in segs:
-                    snapshot = temp / path.name
-                    try:
-                        os.link(path, snapshot)
-                    except OSError:
-                        shutil.copyfile(path, snapshot)
-            extra = max(seg_end - pressed + END_CUT, 0)
-            end_ts = seg_end - extra
-            length = max(len(segs) * SEG_SECONDS - extra, 0.5)
+            while True:
+                with self.buffer_lock:
+                    if self.stop_flag or generation != self.generation:
+                        return
+                    available = self.closed_segments()
+                    if (available and available[-1][2] >= target) or time.monotonic() >= deadline:
+                        break_at = next((i + 1 for i, (_, _, end) in enumerate(available)
+                                         if end >= target), len(available))
+                        contiguous = cfg["continue_from_last_clip"]
+                        segs = [segment for segment in available[:break_at]
+                                if not contiguous or seg_index(segment[0]) > self.last_index]
+                        if not segs:
+                            print("[!] Нет нового видео. Подождите пару секунд.")
+                            return
+                        # In contiguous mode, preserve the complete boundary segment.
+                        # The next clip starts at the following segment without a gap.
+                        end = segs[-1][2] if contiguous else min(target, segs[-1][2])
+                        start_limit = end - cfg["clip_seconds"]
+                        segs = [segment for segment in segs if segment[1] >= start_limit - 0.001]
+                        if not segs:
+                            raise ValueError("Нет завершённых сегментов в заданном интервале")
+                        start = segs[0][1]
+                        length = end - start
+                        if length <= 0:
+                            return
+                        end_ts = self.media_origin + end
+                        for path, _, _ in segs:
+                            snapshot = temp / path.name
+                            try:
+                                os.link(path, snapshot)
+                            except OSError:
+                                shutil.copyfile(path, snapshot)
+                        break
+                self.stopped.wait(0.05)
             listing = temp / "list.txt"
-            listing.write_text("".join(f"file {p.name}\n" for p in segs), encoding="ascii")
+            listing.write_text("".join(f"file {path.name}\nduration {end - start:.6f}\n"
+                                       for path, start, end in segs), encoding="ascii")
             silent = temp / "silent.mp4"
             result = subprocess.run(
                 [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "concat",
@@ -615,7 +681,7 @@ class Recorder:
                 pending.rename(out)
             with self.buffer_lock:
                 if generation == self.generation:
-                    self.last_index = seg_index(segs[-1])
+                    self.last_index = seg_index(segs[-1][0])
             print(f"[ok] Клип сохранён: {out}")
             if cfg["beep_on_save"]:
                 winsound.Beep(1000, 120)
@@ -656,7 +722,7 @@ def main():
 
     audio = AudioBuffer(keep_seconds=cfg["clip_seconds"] + 30)
     try:
-        audio.start()
+        audio.start(cfg["system_device"], cfg["mic_device"])
     except Exception as e:
         print(f"[!] звук не запустился: {e}")
     rec = Recorder(cfg, ffmpeg, audio)

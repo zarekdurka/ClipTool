@@ -25,12 +25,15 @@ class _Source:
         self.last_end = 0.0
         self.stream = None
 
-    def add(self, data):
+    def add(self, data, time_info=None, status=0):
         a = np.frombuffer(data, dtype=np.int16).reshape(-1, self.channels).copy()
         dur = len(a) / self.rate
-        now = time.time()
-        t0 = now - dur
-        if abs(t0 - self.last_end) < 0.05:  # убираем дрожание таймера
+        now = time.monotonic()
+        info = time_info or {}
+        adc = info.get("input_buffer_adc_time", 0)
+        delay = info.get("current_time", 0) - adc
+        t0 = now - (delay if adc and 0 < delay < 1 else dur)
+        if not status and abs(t0 - self.last_end) < 0.015:
             t0 = self.last_end
         self.last_end = t0 + dur
         with self.lock:
@@ -66,7 +69,7 @@ class AudioBuffer:
         src.channels = int(dev["maxInputChannels"])
 
         def cb(in_data, frame_count, time_info, status):
-            src.add(in_data)
+            src.add(in_data, time_info, status)
             return (None, pyaudio.paContinue)
 
         src.stream = self.p.open(
@@ -79,26 +82,48 @@ class AudioBuffer:
             stream_callback=cb,
         )
 
-    def start(self):
+    @staticmethod
+    def _devices(pa, wasapi):
+        system, mics = [], []
+        for index in range(pa.get_device_count()):
+            device = pa.get_device_info_by_index(index)
+            if device["hostApi"] != wasapi["index"] or not device["maxInputChannels"]:
+                continue
+            (system if device.get("isLoopbackDevice") else mics).append(device)
+        return system, mics
+
+    @classmethod
+    def device_names(cls):
+        pa = pyaudio.PyAudio()
+        try:
+            wasapi = pa.get_host_api_info_by_type(pyaudio.paWASAPI)
+            return tuple(list(dict.fromkeys(dev["name"] for dev in group))
+                         for group in cls._devices(pa, wasapi))
+        finally:
+            pa.terminate()
+
+    def start(self, system_name="", mic_name=""):
         self.p = pyaudio.PyAudio()
         wasapi = self.p.get_host_api_info_by_type(pyaudio.paWASAPI)
-        try:  # системный звук (то, что играет в колонках/наушниках)
-            spk = self.p.get_device_info_by_index(wasapi["defaultOutputDevice"])
-            if not spk.get("isLoopbackDevice"):
-                for lb in self.p.get_loopback_device_info_generator():
-                    if spk["name"] in lb["name"]:
-                        spk = lb
-                        break
-            self._open(self.system, spk)
-            self.has_system = True
-        except Exception as e:
-            print("Системный звук не запустился:", e)
-        try:  # микрофон по умолчанию
-            mic = self.p.get_device_info_by_index(wasapi["defaultInputDevice"])
-            self._open(self.mic, mic)
-            self.has_mic = True
-        except Exception as e:
-            print("Микрофон не запустился:", e)
+        system, mics = self._devices(self.p, wasapi)
+        sources = (
+            (self.system, system_name, system, self.p.get_default_wasapi_loopback, "Системный звук"),
+            (self.mic, mic_name, mics, lambda: self.p.get_device_info_by_index(
+                wasapi["defaultInputDevice"]), "Микрофон"),
+        )
+        for source, name, devices, default_device, label in sources:
+            try:
+                device = next((dev for dev in devices if dev["name"] == name), None)
+                if name and device is None:
+                    print(f"[!] {label}: устройство «{name}» недоступно.")
+                    continue
+                self._open(source, device if device is not None else default_device())
+                if source is self.system:
+                    self.has_system = True
+                else:
+                    self.has_mic = True
+            except (OSError, ValueError, RuntimeError) as e:
+                print(f"[!] {label} не запустился: {e}")
 
     def stop(self):
         for s in (self.system, self.mic):
@@ -186,7 +211,7 @@ def probe_duration(path, ffprobe="ffprobe", ffmpeg=None):
              "-of", "default=nw=1:nk=1", path],
             capture_output=True, text=True, creationflags=NO_WINDOW, timeout=15)
         return float(out.stdout.strip())
-    except (FileNotFoundError, ValueError):
+    except (FileNotFoundError, ValueError, subprocess.TimeoutExpired):
         if not ffmpeg:
             raise
     out = subprocess.run([ffmpeg, "-hide_banner", "-i", path],
@@ -204,7 +229,7 @@ if __name__ == "__main__":
     ab.start()
     print("Говори в микрофон и включи что-нибудь на ПК. Запись 8 секунд...")
     time.sleep(8)
-    now = time.time()
+    now = time.monotonic()
     folder = os.path.dirname(os.path.abspath(__file__))
     for name, p in ab.dump_wavs(folder, now - 7, now - 0.5):
         print("Сохранено:", p)
