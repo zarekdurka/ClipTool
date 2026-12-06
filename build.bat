@@ -19,20 +19,19 @@ if not exist "%FF%" (
 )
 
 echo [1/4] Installing packages...
-python -m pip install --upgrade pyinstaller pystray pillow customtkinter pyaudiowpatch numpy || goto :fail
+python -m pip install -r requirements.txt || goto :fail
 
 echo [2/4] Making icon...
 python make_icon.py || goto :fail
 
 echo [3/4] Building one-file ClipTool.exe with embedded FFmpeg...
-python -m PyInstaller --noconfirm --clean --onefile --noconsole --name ClipTool --icon cliptool.ico --collect-all customtkinter --collect-all pyaudiowpatch --hidden-import pystray._win32 --add-binary "%FF%;." ClipTool.pyw || goto :fail
+python -m PyInstaller --noconfirm --clean --onefile --noconsole --name ClipTool --icon cliptool.ico --collect-all customtkinter --collect-all pyaudiowpatch --collect-all tkinterdnd2 --hidden-import pystray._win32 --add-binary "%FF%;." ClipTool.pyw || goto :fail
 
 if not exist "dist\ClipTool.exe" (
     echo Build finished but dist\ClipTool.exe was not created.
     goto :fail
 )
 
-if exist "dist\ffmpeg.exe" del /q "dist\ffmpeg.exe"
 
 echo [4/4] Building installer (optional - skipped if Inno Setup is not installed)...
 if exist "dist_installer\ClipTool-Setup.exe" del /q "dist_installer\ClipTool-Setup.exe"

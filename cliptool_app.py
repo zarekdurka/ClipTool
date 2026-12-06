@@ -5,7 +5,6 @@ ClipTool, часть 6: новый дизайн окна настроек (тё�
 """
 import ctypes
 import ctypes.wintypes as wt
-import json
 import re
 import threading
 import time
@@ -18,8 +17,9 @@ import cliptool as core
 from audio_buffer import AudioBuffer
 
 # при изменении этих настроек запись нужно перезапустить
-RESTART_KEYS = ("clip_seconds", "height", "fps", "bitrate_kbps", "monitor_mode")
-KEYS = ["Ё"] + [f"F{i}" for i in range(1, 12)] + list("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+RESTART_KEYS = ("clip_seconds", "height", "fps", "bitrate_kbps", "monitor_mode",
+                "mic_device", "system_device")
+KEYS = ["Ё"] + [f"F{i}" for i in range(1, 25)] + list("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
 
 # ---- оформление ----
 FONT = "Segoe UI"
@@ -86,37 +86,55 @@ class Engine:
         self.audio = None
         self.keeper = None
         self.audio_status = ""
+        self.start_error = False
+        self.exports = []
 
     def start(self):
+        if self.rec is not None:
+            return
+        self.start_error = False
         self.audio = AudioBuffer(keep_seconds=self.cfg["clip_seconds"] + 30)
         try:
-            self.audio.start()
+            self.audio.start(self.cfg["system_device"], self.cfg["mic_device"])
         except Exception as e:
             print(f"[!] звук не запустился: {e}")
         self.audio_status = (f"микрофон {'да' if self.audio.has_mic else 'НЕТ'}, "
                              f"звук системы {'да' if self.audio.has_system else 'НЕТ'}")
         self.rec = core.Recorder(self.cfg, self.ffmpeg, self.audio)
-        self.rec.start_ffmpeg()
+        try:
+            self.rec.start_ffmpeg()
+        except OSError as e:
+            self.stop()
+            self.start_error = True
+            print(f"[!] Не удалось запустить FFmpeg: {e}")
+            return
         self.keeper = threading.Thread(target=self.rec.keeper, daemon=True)
         self.keeper.start()
 
     def stop(self):
         if not self.rec:
             return
-        with self.rec.save_lock:  # дождаться, если сейчас сохраняется клип
-            self.rec.stop()
-        self.keeper.join(6)
+        rec, self.rec = self.rec, None
+        rec.stopped.set()
+        self.audio.stop()
         try:
-            self.audio.stop()
-        except Exception as e:
-            print(f"[!] ошибка при остановке звука: {e}")
-        self.rec = None
+            rec.stop()
+        finally:
+            if self.keeper:
+                self.keeper.join()
+                self.keeper = None
 
     def save(self):
+        pressed = time.monotonic()
         rec = self.rec
-        if rec and not rec.stop_flag:
+        if rec and rec.status == "recording" and not rec.stop_flag:
+            self.exports = [job for job in self.exports if job.is_alive()]
+            if self.exports:
+                return
             game = core.foreground_game(self.cfg)
-            threading.Thread(target=rec.save_clip, args=(game,), daemon=True).start()
+            job = threading.Thread(target=rec.save_clip, args=(game, pressed))
+            self.exports.append(job)
+            job.start()
 
 
 # ---- маленькие помощники для одинакового оформления ----
@@ -211,12 +229,15 @@ class App:
         self.status.pack(fill="x", padx=22, pady=(0, 14))
 
         root.protocol("WM_DELETE_WINDOW", self.close)
-        self.engine.start()
+        if cfg["replay_enabled"]:
+            self.engine.start()
         if self.set_hotkey(cfg["hotkey"]):
             self.show_status()
         else:
             self.set_status("Горячая клавиша занята. Выберите другую и нажмите "
                             "«Сохранить и применить».", ERROR)
+        self.capture_state = None
+        self.root.after(500, self.refresh_capture_status)
 
     # ---- вкладки ----
     def build_video(self, f):
@@ -297,6 +318,30 @@ class App:
         self.beep = tk.BooleanVar(value=self.cfg["beep_on_save"])
         switch(f, "Писк при сохранении клипа", self.beep).grid(
             row=5, column=0, columnspan=2, sticky="w", padx=6, pady=(24, 0))
+
+        default = "По умолчанию в Windows"
+        try:
+            systems, mics = AudioBuffer.device_names()
+        except (OSError, ValueError, RuntimeError):
+            systems, mics = [], []
+        self.audio_devices = {}
+        for row, name, title, devices in (
+            (6, "system_device", "Источник системного звука", systems),
+            (8, "mic_device", "Микрофон", mics),
+        ):
+            current = self.cfg[name]
+            choices = [default, *devices]
+            if current and current not in choices:
+                choices.append(current)
+            var = tk.StringVar(value=current or default)
+            self.audio_devices[name] = (var, default)
+            label(f, title).grid(row=row, column=0, sticky="w", padx=6, pady=(12, 0))
+            combo(f, var, choices, width=350, state="readonly").grid(
+                row=row + 1, column=0, columnspan=2, sticky="w", padx=6)
+        self.audio_offset = tk.StringVar(value=str(self.cfg["audio_offset_ms"]))
+        label(f, "Сдвиг звука, мс").grid(row=10, column=0, sticky="w", padx=6, pady=(12, 0))
+        ctk.CTkEntry(f, textvariable=self.audio_offset, width=100).grid(
+            row=11, column=0, sticky="w", padx=6)
 
     def build_general(self, f):
         cfg = self.cfg
@@ -397,8 +442,12 @@ class App:
         self.replay_switch.configure(text="Включён" if enabled else "Выключен")
 
     def persist_config(self):
-        core.CONFIG_PATH.write_text(
-            json.dumps(self.cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            core.save_config(self.cfg)
+        except OSError as e:
+            messagebox.showerror("ClipTool", f"Не удалось сохранить настройки: {e}")
+            return False
+        return True
 
     def save_replay(self):
         if self.cfg.get("replay_enabled", True):
@@ -406,10 +455,13 @@ class App:
 
     def toggle_replay(self):
         self.cfg["replay_enabled"] = bool(self.replay_enabled.get())
-        self.persist_config()
+        if self.cfg["replay_enabled"]:
+            self.engine.start()
+        else:
+            self.engine.stop()
         self.update_replay_controls()
-        state = "включён" if self.cfg["replay_enabled"] else "выключен"
-        self.set_status(f"Мгновенный повтор {state}", OK if self.cfg["replay_enabled"] else MUTED)
+        self.show_status()
+        self.persist_config()
 
     def apply_tray_monitor(self, mode):
         selected = next((label_text for label_text, value in self.monitor_choices
@@ -440,12 +492,38 @@ class App:
         self.status.configure(text=text, text_color=color)
 
     def show_status(self):
-        self.set_status(f"● Идёт запись. Звук: {self.engine.audio_status}", OK)
+        state = self.get_capture_state()
+        text, color = {
+            "off": ("Мгновенный повтор выключен", MUTED),
+            "starting": ("Подготовка буфера…", MUTED),
+            "recording": (f"● Идёт запись. Звук: {self.engine.audio_status}", OK),
+            "restarting": ("Восстанавливаю запись…", WARN),
+            "error": ("Запись остановлена. Подробности в ffmpeg.log", ERROR),
+        }[state]
+        if self.hotkey and not self.hotkey.ok:
+            text += " · Горячая клавиша недоступна"
+        self.set_status(text, color)
+
+    def get_capture_state(self):
+        if not self.cfg["replay_enabled"]:
+            return "off"
+        if self.engine.start_error:
+            return "error"
+        return self.engine.rec.status if self.engine.rec else "starting"
+
+    def refresh_capture_status(self):
+        state = self.get_capture_state()
+        if state != self.capture_state:
+            if state == "error" and self.engine.rec:
+                self.engine.stop()
+                self.engine.start_error = True
+            self.capture_state = state
+            self.show_status()
+        self.root.after(500, self.refresh_capture_status)
 
     def read_form(self):
         new = {}
-        limits = {"height": (240, 2160), "fps": (10, 180),
-                  "bitrate_kbps": (500, 50000), "clip_seconds": (5, 300)}
+        limits = core.NUMBER_LIMITS
         names = {"height": "Разрешение", "fps": "FPS",
                  "bitrate_kbps": "Битрейт", "clip_seconds": "Длина клипа"}
         for name, var in self.nums.items():
@@ -475,6 +553,17 @@ class App:
 
         for name, var in self.volumes.items():
             new[name] = int(round(var.get()))
+        for name, (var, default) in self.audio_devices.items():
+            value = var.get()
+            new[name] = "" if value == default else value
+        try:
+            offset = int(self.audio_offset.get())
+        except ValueError:
+            raise ValueError("Сдвиг звука: нужно целое число в миллисекундах") from None
+        low, high = limits["audio_offset_ms"]
+        if not low <= offset <= high:
+            raise ValueError(f"Сдвиг звука: число от {low} до {high} мс")
+        new["audio_offset_ms"] = offset
         new["continue_from_last_clip"] = self.cont.get()
         new["beep_on_save"] = self.beep.get()
         new["replay_enabled"] = bool(self.replay_enabled.get())
@@ -483,7 +572,7 @@ class App:
     def apply(self):
         try:
             new = self.read_form()
-            core.Path(new["save_dir"]).mkdir(parents=True, exist_ok=True)
+            core.Path(new["save_dir"]).expanduser().mkdir(parents=True, exist_ok=True)
         except (ValueError, OSError) as e:
             messagebox.showerror("ClipTool", str(e))
             return
@@ -494,17 +583,17 @@ class App:
             messagebox.showerror("ClipTool", "Эта горячая клавиша занята другой программой")
             return
 
-        restart = any(new[k] != self.cfg[k] for k in RESTART_KEYS)
+        restart = self.engine.start_error or any(new[k] != self.cfg[k] for k in RESTART_KEYS)
         if restart:
             self.set_status("Перезапускаю запись...", MUTED)
             self.root.update_idletasks()
             self.engine.stop()
         self.cfg.update(new)
         self.persist_config()
-        if restart:
+        if restart and self.cfg["replay_enabled"]:
             self.engine.start()
         self.update_replay_controls()
-        self.set_status(f"✓ Сохранено. Звук: {self.engine.audio_status}", OK)
+        self.show_status()
 
     def open_library(self):
         if getattr(self, "library_win", None) is not None and self.library_win.winfo_exists():
