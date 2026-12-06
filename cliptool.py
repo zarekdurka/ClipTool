@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 import winsound
 from datetime import datetime
 from pathlib import Path
@@ -36,7 +37,6 @@ DATA.mkdir(parents=True, exist_ok=True)
 CONFIG_PATH = DATA / "config.json"
 LOG_PATH = DATA / "ffmpeg.log"
 # Буфер лежит во временной папке, НЕ в OneDrive, чтобы облако не синхронизировало сегменты
-BUF = Path(tempfile.gettempdir()) / "ClipTool_buffer"
 SEG_SECONDS = 1
 END_CUT = 0.55  # было 1.55, срезало слишком много с конца - уменьшено на 1 секунду
 
@@ -146,6 +146,10 @@ class _DEVMODEW(ctypes.Structure):
         ("dmPelsHeight", wt.DWORD),
         ("dmDisplayFlags", wt.DWORD),
         ("dmDisplayFrequency", wt.DWORD),
+        ("dmICMMethod", wt.DWORD), ("dmICMIntent", wt.DWORD),
+        ("dmMediaType", wt.DWORD), ("dmDitherType", wt.DWORD),
+        ("dmReserved1", wt.DWORD), ("dmReserved2", wt.DWORD),
+        ("dmPanningWidth", wt.DWORD), ("dmPanningHeight", wt.DWORD),
     ]
 
 
@@ -228,18 +232,6 @@ def get_monitors():
     return [(name, idx) for name, idx, _rect in _enumerate_monitors()]
 
 
-def monitor_rects():
-    """{индекс ddagrab -> (x, y, ширина, высота)} по реальным координатам Windows.
-
-    Координаты — в системе виртуального рабочего стола (могут быть отрицательными
-    для мониторов слева/сверху от главного). Монитор, для которого Windows не
-    отдала координаты, в словарь не попадает.
-    """
-    try:
-        return {idx: rect for _name, idx, rect in _enumerate_monitors() if rect}
-    except Exception:
-        return {}
-
 def monitor_options():
     devices = get_monitors()
     options = []
@@ -248,7 +240,7 @@ def monitor_options():
         duplicate = sum(1 for other, _ in devices if other == name) > 1
         label_text = f"{name} (экран {idx + 1})" if duplicate else name
         options.append((label_text, str(idx)))
-    return options + [("Оба монитора", "both")]
+    return options + ([("Оба монитора", "both")] if len(devices) >= 2 else [])
 
 def usable_encoders(ffmpeg):
     """Кодировщики видео, которые умеет эта сборка ffmpeg (ещё не значит, что железо есть).
@@ -264,24 +256,7 @@ def usable_encoders(ffmpeg):
     except Exception:
         out = ""
     usable = [(name, args) for name, args in ENCODER_CANDIDATES if name in out]
-    # libx264 оставляем в любом случае: это последний надёжный вариант, он есть
-    # почти в любой сборке ffmpeg, а если его правда нет - ниже всё равно есть
-    # полный список как отказоустойчивый резерв.
-    if not any(name == "libx264" for name, _ in usable):
-        usable.append(ENCODER_CANDIDATES[-1])
     return usable or list(ENCODER_CANDIDATES)
-
-
-def save_encoder_choice(name):
-    """Запоминает рабочий кодировщик в config.json, чтобы не перебирать заново."""
-    try:
-        data = {}
-        if CONFIG_PATH.exists():
-            data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        data["video_encoder"] = name
-        CONFIG_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception:
-        pass
 
 
 def find_ffmpeg():
@@ -296,46 +271,74 @@ def find_ffmpeg():
     return shutil.which("ffmpeg.exe") or shutil.which("ffmpeg")
 
 
-def kill_old_ffmpeg():
-    """Закрывает только свои зависшие ffmpeg (те, что пишут в буфер ClipTool)."""
-    script = ("Get-CimInstance Win32_Process -Filter \"Name='ffmpeg.exe'\" | "
-              "Where-Object { $_.CommandLine -like '*ClipTool_buffer*' } | "
-              "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }")
-    try:
-        subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-                       capture_output=True, creationflags=0x08000000, timeout=15)
-    except Exception:
-        pass
+NUMBER_LIMITS = {
+    "height": (240, 2160), "fps": (10, 180), "bitrate_kbps": (500, 50000),
+    "clip_seconds": (5, 300), "mic_volume": (0, 200), "system_volume": (0, 200),
+    "audio_offset_ms": (-5000, 5000),
+}
+
+
+def save_config(cfg):
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=CONFIG_PATH.parent,
+                                     delete=False) as file:
+        path = Path(file.name)
+        try:
+            json.dump(cfg, file, ensure_ascii=False, indent=2)
+            file.close()
+            path.replace(CONFIG_PATH)
+        finally:
+            file.close()
+            path.unlink(missing_ok=True)
 
 
 def load_config():
     cfg = dict(DEFAULTS)
-    if CONFIG_PATH.exists():
-        try:
-            saved = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-            cfg.update(saved)
-            # Поддержка старого config.json, где был только числовой monitor_index.
-            if "monitor_mode" not in saved:
-                cfg["monitor_mode"] = str(int(saved.get("monitor_index", 0)))
-            elif saved.get("monitor_mode") == "Первый":
-                cfg["monitor_mode"] = "0"
-            elif saved.get("monitor_mode") == "Второй":
-                cfg["monitor_mode"] = "1"
-            elif saved.get("monitor_mode") == "Оба":
-                cfg["monitor_mode"] = "both"
-        except Exception as e:
-            print(f"[!] config.json повреждён ({e}), беру настройки по умолчанию")
-    CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    if not CONFIG_PATH.exists():
+        return cfg
+    try:
+        saved = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        if not isinstance(saved, dict):
+            raise ValueError("ожидался объект JSON")
+    except (OSError, ValueError) as e:
+        print(f"[!] Не удалось прочитать config.json ({e}). Используются настройки по умолчанию")
+        return cfg
+    for key, default in DEFAULTS.items():
+        value = saved.get(key, default)
+        if type(value) is not type(default):
+            continue
+        if key in NUMBER_LIMITS:
+            low, high = NUMBER_LIMITS[key]
+            if not low <= value <= high or (key == "height" and value % 2):
+                continue
+        if key == "games" and not all(isinstance(v, str) for v in value.values()):
+            continue
+        if isinstance(value, str) and not value.strip():
+            continue
+        cfg[key] = value
+    mode = str(saved.get("monitor_mode", cfg["monitor_index"]))
+    cfg["monitor_mode"] = {"Первый": "0", "Второй": "1", "Оба": "both"}.get(mode, mode)
+    try:
+        parse_hotkey(cfg["hotkey"])
+    except ValueError:
+        cfg["hotkey"] = DEFAULTS["hotkey"]
+    encoder = saved.get("video_encoder")
+    if any(encoder == name for name, _ in ENCODER_CANDIDATES):
+        cfg["video_encoder"] = encoder
     return cfg
 
 
 def safe_name(name):
-    return re.sub(r'[<>:"/\\|?*]', "_", name).strip() or "noname"
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip().rstrip(". ")
+    if not name:
+        return "noname"
+    if Path(name).is_reserved():
+        return "_" + name
+    return name
 
 
 def foreground_game(cfg):
     """Название игры по окну, которое сейчас активно."""
-    unknown = cfg["unknown_game_folder"]
+    unknown = safe_name(cfg["unknown_game_folder"])
     try:
         hwnd = user32.GetForegroundWindow()
         pid = wt.DWORD()
@@ -374,7 +377,11 @@ class Recorder:
         self.ffmpeg = ffmpeg
         self.audio = audio
         self.proc = None
-        self.stop_flag = False
+        self.stopped = threading.Event()
+        self.buffer_lock = threading.Lock()
+        self.buffer = None
+        self.generation = 0
+        self.status = "starting"
         self.save_lock = threading.Lock()
         self.last_index = -1  # номер последнего сегмента, вошедшего в сохранённый клип
         self.started = 0.0
@@ -383,7 +390,13 @@ class Recorder:
         saved_encoder = cfg.get("video_encoder")
         self.enc_i = next(
             (i for i, (name, _) in enumerate(self.encoders) if name == saved_encoder), 0)
+        self.encoders.insert(0, self.encoders.pop(self.enc_i))
+        self.enc_i = 0
         self.encoder_confirmed = False  # ещё не проверили, что текущий кодировщик реально работает
+
+    @property
+    def stop_flag(self):
+        return self.stopped.is_set()
 
     def build_cmd(self):
         c = self.cfg
@@ -391,11 +404,15 @@ class Recorder:
         if mode in ("Первый", "Второй"):  # совместимость со старой конфигурацией
             mode = "0" if mode == "Первый" else "1"
         draw_mouse = 1 if c["draw_mouse"] else 0
+        monitors = _enumerate_monitors()
+        rects = {index: rect for _, index, rect in monitors}
+        if mode == "both" and not {0, 1} <= rects.keys():
+            mode = "0"
+        enc_name, enc_args = self.encoders[self.enc_i]
         if mode == "both":
             # Порядок и направление стыковки берём из реальных координат мониторов
             # в Windows (а не из порядка их обнаружения), чтобы в клипе экраны были
             # расположены так же, как на рабочем столе.
-            rects = monitor_rects()
             first, second, vertical = 0, 1, False
             ra, rb = rects.get(0), rects.get(1)
             if ra and rb:
@@ -413,9 +430,8 @@ class Recorder:
             if vertical:
                 # Мониторы стоят друг над другом: подгоняем под общую ширину
                 # (берём меньшую из двух, чтобы не растягивать картинку).
-                widths = [rects[i][2] for i in (0, 1) if i in rects]
-                target_w = min(widths) if widths else None
-                scale = f"scale={target_w}:-2" if target_w else "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+                target_w = max(2, min(ra[2], rb[2]) // 2 * 2)
+                scale = f"scale={target_w}:-2"
                 stack = "vstack"
             else:
                 scale = f"scale=-2:{c['height']}"
@@ -423,16 +439,16 @@ class Recorder:
             source0, source1 = source(first, scale), source(second, scale)
             inputs = ["-f", "lavfi", "-i", source0,
                       "-f", "lavfi", "-i", source1,
-                      "-filter_complex", f"[0:v][1:v]{stack}=inputs=2[v]", "-map", "[v]"]
+                      "-filter_complex", f"[0:v][1:v]{stack}=inputs=2,scale=-2:{c['height']}[v]", "-map", "[v]"]
         else:
-            output_idx = int(mode) if mode.isdigit() else 0
+            output_idx = int(mode) if mode in {str(i) for i in rects} else 0
             vf = (f"ddagrab=output_idx={output_idx}:framerate={c['fps']}"
-                  f":draw_mouse={draw_mouse},"
-                  f"hwdownload,format=bgra,scale=-2:{c['height']},format=nv12")
-            if c["height"] >= 1080:
-                vf = vf.split(",")[0]  # для одного экрана сохраняем прежний быстрый путь
+                  f":draw_mouse={draw_mouse}")
+            rect = rects.get(output_idx)
+            native_size = rect and rect[3] == c["height"] and rect[2] % 2 == 0
+            if enc_name != "h264_nvenc" or not native_size:
+                vf += f",hwdownload,format=bgra,scale=-2:{c['height']},format=nv12"
             inputs = ["-f", "lavfi", "-i", vf]
-        enc_name, enc_args = self.encoders[self.enc_i]
         br = int(c["bitrate_kbps"])
         return [
             self.ffmpeg, "-hide_banner", "-loglevel", "warning", "-y",
@@ -442,137 +458,167 @@ class Recorder:
             "-g", str(c["fps"]), "-bf", "0",
             "-f", "segment", "-segment_time", str(SEG_SECONDS),
             "-segment_format", "mpegts",
-            str(BUF / "seg_%06d.ts"),
+            str(self.buffer / "seg_%06d.ts"),
         ]
 
     def start_ffmpeg(self):
         self.last_index = -1
-        # закрываем свои зависшие ffmpeg от прошлых запусков, иначе они пишут в тот же буфер
-        kill_old_ffmpeg()
-        self.started = time.time()
-        BUF.mkdir(parents=True, exist_ok=True)
-        for f in BUF.glob("*"):
-            try:
-                f.unlink()
-            except Exception:
-                pass
-        log = open(LOG_PATH, "w", encoding="utf-8", errors="replace")
-        self.proc = subprocess.Popen(
-            self.build_cmd(), stdin=subprocess.PIPE, stdout=log, stderr=log,
-            creationflags=0x08000000)  # CREATE_NO_WINDOW
+        self.generation += 1
+        self.status = "starting"
+        self.started = time.monotonic()
+        if self.buffer is None:
+            self.buffer = Path(tempfile.mkdtemp(prefix="ClipTool_buffer_"))
+        for path in self.buffer.glob("seg_*.ts"):
+            path.unlink(missing_ok=True)
+        with open(LOG_PATH, "a", encoding="utf-8", errors="replace") as log:
+            log.write(f"\n--- {datetime.now()} / {self.encoders[self.enc_i][0]} ---\n")
+            log.flush()
+            self.proc = subprocess.Popen(
+                self.build_cmd(), stdin=subprocess.PIPE, stdout=log, stderr=log,
+                creationflags=0x08000000)
 
     def keeper(self):
-        """Удаляет старые сегменты, переключает кодировщик видео и перезапускает ffmpeg, если он упал."""
         keep = int(self.cfg["clip_seconds"] / SEG_SECONDS) + 4
-        while not self.stop_flag:
-            if self.proc and self.proc.poll() is not None:
-                # ffmpeg падает сразу после запуска: чаще всего для текущего кодировщика
-                # нет подходящей видеокарты - пробуем следующий по списку (AMD/Intel/CPU)
-                self.quick_fails = self.quick_fails + 1 if time.time() - self.started < 8 else 0
-                if self.quick_fails >= 3:
-                    if self.enc_i + 1 < len(self.encoders):
-                        old_name = self.encoders[self.enc_i][0]
+        try:
+            while not self.stop_flag:
+                if self.proc.poll() is not None:
+                    self.status = "restarting"
+                    self.quick_fails = self.quick_fails + 1 if time.monotonic() - self.started < 8 else 0
+                    if self.quick_fails >= 2:
+                        if self.enc_i + 1 == len(self.encoders):
+                            raise RuntimeError("Не удалось запустить ни один оставшийся кодировщик")
                         self.enc_i += 1
                         self.quick_fails = 0
                         self.encoder_confirmed = False
-                        print(f"[!] {old_name} не заработал на этом ПК, пробую "
-                              f"{self.encoders[self.enc_i][0]}")
-                    else:
-                        tried = ", ".join(name for name, _ in self.encoders)
-                        print(f"[!] Не нашёл рабочий способ кодирования видео (пробовал: {tried}). "
-                              f"Подробности в файле {LOG_PATH}")
-                        self.stop_flag = True
+                    if self.stopped.wait(1):
                         return
-                else:
-                    print(f"[!] ffmpeg остановился (код {self.proc.returncode}), смотри {LOG_PATH.name}. Перезапуск через 3 сек")
-                    time.sleep(3)
-                if not self.stop_flag:
-                    self.start_ffmpeg()
-            elif not self.encoder_confirmed and time.time() - self.started > 10:
-                # кодировщик стабильно работает 10 секунд - запоминаем его на следующий запуск
-                self.encoder_confirmed = True
-                name = self.encoders[self.enc_i][0]
-                if self.cfg.get("video_encoder") != name:
-                    self.cfg["video_encoder"] = name
-                    save_encoder_choice(name)
-            segs = sorted(BUF.glob("seg_*.ts"))
-            for f in segs[:-keep]:
-                try:
-                    f.unlink()
-                except Exception:
-                    pass
-            time.sleep(1)
+                    with self.buffer_lock:
+                        if not self.stop_flag:
+                            self.proc.stdin.close()
+                            self.start_ffmpeg()
+                with self.buffer_lock:
+                    if self.stop_flag:
+                        return
+                    segs = sorted(self.buffer.glob("seg_*.ts"))
+                    if len(segs) > 1 and self.proc.poll() is None:
+                        self.status = "recording"
+                        if not self.encoder_confirmed and time.monotonic() - self.started > 10:
+                            self.encoder_confirmed = True
+                            self.cfg["video_encoder"] = self.encoders[self.enc_i][0]
+                    for path in segs[:-keep]:
+                        try:
+                            path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                self.stopped.wait(0.5)
+        except (OSError, RuntimeError) as e:
+            self.status = "error"
+            print(f"[!] Ошибка записи: {e}. Подробности: {LOG_PATH}")
 
     def stop(self):
-        self.stop_flag = True
-        if self.proc and self.proc.poll() is None:
-            try:
-                self.proc.stdin.write(b"q")
-                self.proc.stdin.flush()
-                self.proc.wait(timeout=4)
-            except Exception:
-                self.proc.kill()
+        self.stopped.set()
+        with self.buffer_lock:
+            if self.proc:
+                try:
+                    if self.proc.poll() is None:
+                        self.proc.stdin.write(b"q")
+                        self.proc.stdin.flush()
+                        self.proc.wait(timeout=3)
+                except (OSError, subprocess.TimeoutExpired):
+                    self.proc.kill()
+                    self.proc.wait(timeout=3)
+                finally:
+                    self.proc.stdin.close()
+            if self.buffer is not None:
+                shutil.rmtree(self.buffer, ignore_errors=True)
+                self.buffer = None
 
-    def add_audio(self, silent, out, end_ts):
+    def add_audio(self, silent, out, end_ts, cfg):
         """Приклеивает звук. Если не вышло, сохраняет клип без звука."""
         try:
             dur = probe_duration(str(silent), ffmpeg=self.ffmpeg)
             self.audio.mux(
                 str(silent), str(out), end_ts - dur, end_ts, ffmpeg=self.ffmpeg,
-                mic_volume=self.cfg["mic_volume"] / 100,
-                system_volume=self.cfg["system_volume"] / 100,
-                offset_ms=self.cfg["audio_offset_ms"])
-        except Exception as e:
-            print(f"[!] звук не приклеился ({e}), сохраняю без звука")
+                mic_volume=cfg["mic_volume"] / 100,
+                system_volume=cfg["system_volume"] / 100,
+                offset_ms=cfg["audio_offset_ms"])
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            print(f"[!] Клип сохранится без звука: {e}")
             shutil.copyfile(silent, out)
 
     def save_clip(self, game):
         if not self.save_lock.acquire(blocking=False):
             return
         try:
-            # ждём, пока допишется кусок с моментом нажатия, чтобы конец не обрезался
-            pressed = time.time()
-            time.sleep(0.3)
-            current = max((seg_index(f) for f in BUF.glob("seg_*.ts")), default=-1)
-            deadline = time.time() + 3
-            while time.time() < deadline and not (BUF / f"seg_{current + 1:06d}.ts").exists():
-                time.sleep(0.05)
-            segs = [f for f in sorted(BUF.glob("seg_*.ts")) if seg_index(f) <= current]
-            if self.cfg["continue_from_last_clip"]:
-                segs = [f for f in segs if seg_index(f) > self.last_index]
-            segs = segs[-int(self.cfg["clip_seconds"] / SEG_SECONDS):]
-            if not segs:
-                print("[!] нет нового видео с момента прошлого клипа, подожди пару секунд")
-                return
-            seg_end = segs[-1].stat().st_mtime  # момент, где кончается последний кусок
-            extra = max(seg_end - (pressed + 0.3) + END_CUT, 0)  # лишнее в конце
-            end_ts = seg_end - extra
-            length = max(len(segs) * SEG_SECONDS - extra, 0.5)
-            print(f"замер: кусков {len(segs)}, после нажатия {seg_end - pressed:.2f}, "
-                  f"срезаю {extra:.2f}, длина {length:.2f}")
-            out_dir = Path(self.cfg["save_dir"]) / game
-            out_dir.mkdir(parents=True, exist_ok=True)
-            out = out_dir / (datetime.now().strftime("%d.%m.%Y %H-%M-%S") + ".mp4")
-            lst = BUF / f"list_{int(time.time())}.txt"
-            lst.write_text("".join(f"file '{s.as_posix()}'\n" for s in segs), encoding="utf-8")
-            silent = BUF / "silent.mp4"
-            r = subprocess.run(
-                [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-                 "-f", "concat", "-safe", "0", "-i", str(lst),
-                 "-t", f"{length:.3f}", "-c", "copy", "-movflags", "+faststart", str(silent)],
-                creationflags=0x08000000, capture_output=True, text=True)
-            lst.unlink(missing_ok=True)
-            if r.returncode == 0:
-                self.add_audio(silent, out, end_ts)
-                silent.unlink(missing_ok=True)
-                self.last_index = seg_index(segs[-1])
-                print(f"[ok] клип сохранён ({len(segs)} сек): {out}")
-                if self.cfg["beep_on_save"]:
-                    winsound.Beep(1000, 120)
-            else:
-                print(f"[!] не удалось склеить клип: {r.stderr.strip()}")
+            self._save_clip(game)
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            print(f"[!] Не удалось сохранить клип: {e}")
         finally:
             self.save_lock.release()
+
+    def _save_clip(self, game):
+        pressed = time.time()
+        cfg = self.cfg.copy()
+        with self.buffer_lock:
+            if self.stop_flag or self.status != "recording":
+                return
+            buffer = self.buffer
+            generation = self.generation
+            current = max((seg_index(p) for p in buffer.glob("seg_*.ts")), default=-1)
+        deadline = time.monotonic() + 2
+        while not (buffer / f"seg_{current + 1:06d}.ts").exists():
+            if time.monotonic() >= deadline or self.stopped.wait(0.05):
+                break
+
+        with tempfile.TemporaryDirectory(prefix="ClipTool_export_") as folder:
+            temp = Path(folder)
+            with self.buffer_lock:
+                if self.stop_flag or generation != self.generation:
+                    return
+                available = sorted(buffer.glob("seg_*.ts"))
+                lower = self.last_index if cfg["continue_from_last_clip"] else -1
+                segs = [p for p in available[:-1] if lower < seg_index(p) <= current]
+                segs = segs[-(cfg["clip_seconds"] // SEG_SECONDS):]
+                if not segs:
+                    print("[!] Нет нового видео. Подождите пару секунд.")
+                    return
+                seg_end = segs[-1].stat().st_mtime
+                for path in segs:
+                    snapshot = temp / path.name
+                    try:
+                        os.link(path, snapshot)
+                    except OSError:
+                        shutil.copyfile(path, snapshot)
+            extra = max(seg_end - pressed + END_CUT, 0)
+            end_ts = seg_end - extra
+            length = max(len(segs) * SEG_SECONDS - extra, 0.5)
+            listing = temp / "list.txt"
+            listing.write_text("".join(f"file {p.name}\n" for p in segs), encoding="ascii")
+            silent = temp / "silent.mp4"
+            result = subprocess.run(
+                [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "concat",
+                 "-i", str(listing), "-t", f"{length:.3f}", "-c", "copy",
+                 "-movflags", "+faststart", str(silent)],
+                creationflags=0x08000000, capture_output=True, text=True,
+                errors="replace", timeout=60)
+            if result.returncode:
+                raise ValueError(result.stderr.strip())
+            out_dir = Path(cfg["save_dir"]).expanduser() / safe_name(game)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%d.%m.%Y %H-%M-%S")
+            out = out_dir / f"{stamp} {uuid.uuid4().hex[:8]}.mp4"
+            with tempfile.TemporaryDirectory(prefix=".cliptool-", dir=out_dir) as dest:
+                pending = Path(dest) / "clip.mp4"
+                self.add_audio(silent, pending, end_ts, cfg)
+                if not pending.stat().st_size:
+                    raise ValueError("FFmpeg создал пустой файл")
+                pending.rename(out)
+            with self.buffer_lock:
+                if generation == self.generation:
+                    self.last_index = seg_index(segs[-1])
+            print(f"[ok] Клип сохранён: {out}")
+            if cfg["beep_on_save"]:
+                winsound.Beep(1000, 120)
 
 
 def parse_hotkey(text):
@@ -581,12 +627,14 @@ def parse_hotkey(text):
     for part in [p.strip().lower() for p in text.split("+")]:
         if part in mods_map:
             mods |= mods_map[part]
-        elif part in ("`", "ё", "~"):
+        elif vk is None and part in ("`", "ё", "~"):
             vk = 0xC0  # физическая клавиша Ё/` в любой раскладке
-        elif re.fullmatch(r"f([1-9]|1[0-9]|2[0-4])", part):
+        elif vk is None and re.fullmatch(r"f([1-9]|1[0-9]|2[0-4])", part):
             vk = 0x70 + int(part[1:]) - 1
-        elif len(part) == 1 and part.isalnum():
+        elif vk is None and re.fullmatch(r"[a-z0-9]", part):
             vk = ord(part.upper())
+        else:
+            raise ValueError(f"не понял хоткей: {text}")
     if vk is None:
         raise ValueError(f"не понял хоткей: {text}")
     return mods, vk
@@ -598,6 +646,9 @@ def main():
         print("[!] ffmpeg не найден")
         sys.exit(1)
     cfg = load_config()
+    if not cfg["replay_enabled"]:
+        print("Мгновенный повтор выключен в настройках.")
+        return
     mods, vk = parse_hotkey(cfg["hotkey"])
     if not user32.RegisterHotKey(None, 1, mods | 0x4000, vk):  # 0x4000 = без автоповтора
         print("[!] не удалось занять хоткей, он уже используется другой программой")
@@ -609,8 +660,16 @@ def main():
     except Exception as e:
         print(f"[!] звук не запустился: {e}")
     rec = Recorder(cfg, ffmpeg, audio)
-    rec.start_ffmpeg()
-    threading.Thread(target=rec.keeper, daemon=True).start()
+    try:
+        rec.start_ffmpeg()
+    except OSError as e:
+        print(f"[!] Не удалось запустить FFmpeg: {e}")
+        rec.stop()
+        audio.stop()
+        user32.UnregisterHotKey(None, 1)
+        return
+    keeper = threading.Thread(target=rec.keeper, daemon=True)
+    keeper.start()
     print(f"ClipTool работает. Хоткей: {cfg['hotkey']} | последние {cfg['clip_seconds']} сек | "
           f"{cfg['height']}p {cfg['fps']} fps {cfg['bitrate_kbps']} kbps | "
           f"кодировщик видео: {rec.encoders[rec.enc_i][0]}")
@@ -621,7 +680,7 @@ def main():
 
     msg = wt.MSG()
     try:
-        while True:
+        while rec.status != "error":
             while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
                 if msg.message == 0x0312:  # WM_HOTKEY
                     game = foreground_game(cfg)
@@ -633,6 +692,7 @@ def main():
         user32.UnregisterHotKey(None, 1)
         rec.stop()
         audio.stop()
+        keeper.join()
         print("Остановлено")
 
 

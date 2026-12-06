@@ -26,7 +26,10 @@ import threading
 import time
 import tkinter as tk
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+from cliptool import safe_name
 
 import customtkinter as ctk
 from tkinter import messagebox
@@ -177,7 +180,7 @@ def probe_duration(path, ffmpeg):
     try:
         out = subprocess.run(
             [ffmpeg, "-hide_banner", "-i", str(path)],
-            capture_output=True, text=True, creationflags=NO_WINDOW)
+            capture_output=True, text=True, errors="replace", creationflags=NO_WINDOW, timeout=15)
         m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", out.stderr)
         if m:
             return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
@@ -211,7 +214,7 @@ def clean_name(text):
     text = re.sub(r'[\\/:*?"<>|]', "", text or "").strip().strip(".").strip()
     if text.lower().endswith(VIDEO_EXT):
         text = text[: -len(VIDEO_EXT)].rstrip().rstrip(".")
-    return text
+    return safe_name(text) if text else ""
 
 
 def default_cut_name(path):
@@ -465,6 +468,8 @@ class ClipLibrary(ctk.CTkToplevel):
         self.tiles = []            # превьюшки обрезанных клипов внизу: {"path", "label", "photo"}
         self.trims = []            # история обрезок для кнопки "Вернуть"
         self.closed = False
+        self.media_loader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="clip-preview")
+        self.media_job = None
         self.fullscreen = False
         self.preview_size = (PREVIEW_W, PREVIEW_H)
         self.resize_job = None
@@ -764,6 +769,7 @@ class ClipLibrary(ctk.CTkToplevel):
 
     def select_clip(self, path, btn=None):
         self.pause()
+        self.slider.disable()
         self.resume_after = False
         paint(self.selected_clip_btn, "transparent")
         self.selected_clip_btn = None
@@ -777,7 +783,7 @@ class ClipLibrary(ctk.CTkToplevel):
         self.name_var.set(path.stem)
         self.status.configure(text="", text_color=MUTED)
         self.highlight_tiles()
-        threading.Thread(target=self._load_duration, args=(path,), daemon=True).start()
+        self._queue_media(self._load_duration, path)
 
     def reset_player(self):
         self.pause()
@@ -801,6 +807,11 @@ class ClipLibrary(ctk.CTkToplevel):
         except Exception:
             pass  # окно уже закрыто
 
+    def _queue_media(self, load, path):
+        if self.media_job is not None:
+            self.media_job.cancel()
+        self.media_job = self.media_loader.submit(load, path)
+
     def _load_duration(self, path):
         dur = probe_duration(path, self.ffmpeg)
         self._call_later(lambda: self._on_duration(path, dur))
@@ -808,7 +819,10 @@ class ClipLibrary(ctk.CTkToplevel):
     def _on_duration(self, path, dur):
         if self.closed or path != self.current_path:
             return  # пока считали, выбрали другой клип
-        self.current_duration = max(dur, 0.5)
+        if dur <= 0:
+            self.status.configure(text="Не удалось прочитать видео", text_color=ERROR)
+            return
+        self.current_duration = dur
         start = end = None
         if self.restore and self.restore[0] == path:
             start, end = self.restore[1], self.restore[2]
@@ -818,7 +832,7 @@ class ClipLibrary(ctk.CTkToplevel):
         self.update_labels()
         self.request_frame(self.pos)
         if winsound is not None and np is not None:
-            threading.Thread(target=self._load_audio, args=(path,), daemon=True).start()
+            self._queue_media(self._load_audio, path)
 
     def _load_audio(self, path):
         data = None
@@ -826,7 +840,7 @@ class ClipLibrary(ctk.CTkToplevel):
             r = subprocess.run(
                 [self.ffmpeg, "-v", "error", "-i", str(path), "-vn", "-ac", "2",
                  "-ar", str(SAMPLE_RATE), "-f", "s16le", "-"],
-                capture_output=True, creationflags=NO_WINDOW)
+                capture_output=True, creationflags=NO_WINDOW, timeout=30)
             raw = r.stdout
             raw = raw[: len(raw) // 4 * 4]
             if r.returncode == 0 and raw:
@@ -1498,13 +1512,18 @@ class ClipLibrary(ctk.CTkToplevel):
         cmd = [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
                "-ss", f"{start:.3f}", "-i", str(src), "-t", f"{end - start:.3f}",
                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-               "-c:a", "aac", "-b:a", "160k", str(out)]
+               "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart"]
         err = ""
         ok = False
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, creationflags=NO_WINDOW)
-            ok = r.returncode == 0 and out.exists()
-            err = r.stderr.strip()
+            with tempfile.TemporaryDirectory(prefix=".cliptool-", dir=out.parent) as folder:
+                pending = Path(folder) / "trim.mp4"
+                r = subprocess.run([*cmd, str(pending)], capture_output=True, text=True,
+                                   errors="replace", creationflags=NO_WINDOW, timeout=300)
+                err = r.stderr.strip()
+                if r.returncode == 0 and pending.stat().st_size:
+                    pending.rename(out)
+                    ok = True
         except Exception as e:
             err = str(e)
         self._call_later(lambda: self._on_trim_done(ok, src, out, start, end, err))
@@ -1614,6 +1633,7 @@ class ClipLibrary(ctk.CTkToplevel):
         if self.closed:
             return
         self.closed = True
+        self.media_loader.shutdown(wait=False, cancel_futures=True)
         self.pause()
         self.stop_audio()
         for job in (self.vol_job,):

@@ -103,10 +103,19 @@ class AudioBuffer:
     def stop(self):
         for s in (self.system, self.mic):
             if s.stream:
-                s.stream.stop_stream()
-                s.stream.close()
+                try:
+                    s.stream.close()
+                except Exception as e:
+                    print(f"[!] Не удалось закрыть аудиопоток {s.name}: {e}")
+                finally:
+                    s.stream = None
         if self.p:
-            self.p.terminate()
+            try:
+                self.p.terminate()
+            except Exception as e:
+                print(f"[!] Не удалось закрыть аудиоустройства: {e}")
+            finally:
+                self.p = None
 
     @staticmethod
     def _write_wav(path, arr, rate):
@@ -142,7 +151,7 @@ class AudioBuffer:
             if not tracks:
                 shutil.copyfile(video_in, video_out)
                 return
-            cmd = [ffmpeg, "-y", "-i", video_in]
+            cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", video_in]
             for path, _ in tracks:
                 cmd += ["-i", path]
             parts = []
@@ -153,16 +162,18 @@ class AudioBuffer:
                     f"volume={vol}[a{i}]"
                 )
             if len(tracks) == 1:
-                parts.append("[a1]anull[aout]")
+                parts.append("[a1]alimiter=limit=0.95:level=0:latency=1[aout]")
             else:
                 ins = "".join(f"[a{i}]" for i in range(1, len(tracks) + 1))
-                parts.append(f"{ins}amix=inputs={len(tracks)}:normalize=0[aout]")
+                parts.append(f"{ins}amix=inputs={len(tracks)}:normalize=0[mixed];[mixed]alimiter=limit=0.95:level=0:latency=1[aout]")
             cmd += ["-filter_complex", ";".join(parts),
                     "-map", "0:v", "-map", "[aout]",
                     "-c:v", "copy", "-c:a", "aac", "-b:a", "160k",
-                    "-shortest", video_out]
-            subprocess.run(cmd, check=True, creationflags=NO_WINDOW,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    "-shortest", "-movflags", "+faststart", video_out]
+            result = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
+                                    creationflags=NO_WINDOW, timeout=90)
+            if result.returncode:
+                raise ValueError(result.stderr.strip()[-1000:])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -173,14 +184,14 @@ def probe_duration(path, ffprobe="ffprobe", ffmpeg=None):
         out = subprocess.run(
             [ffprobe, "-v", "error", "-show_entries", "format=duration",
              "-of", "default=nw=1:nk=1", path],
-            capture_output=True, text=True, creationflags=NO_WINDOW)
+            capture_output=True, text=True, creationflags=NO_WINDOW, timeout=15)
         return float(out.stdout.strip())
     except (FileNotFoundError, ValueError):
         if not ffmpeg:
             raise
     out = subprocess.run([ffmpeg, "-hide_banner", "-i", path],
                          capture_output=True, text=True, encoding="utf-8",
-                         errors="replace", creationflags=NO_WINDOW)
+                         errors="replace", creationflags=NO_WINDOW, timeout=15)
     m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", out.stderr)
     if not m:
         raise ValueError("не удалось узнать длительность")

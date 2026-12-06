@@ -198,9 +198,9 @@ def run():
         def current_quality():
             try:
                 current = (
-                    int(app.nums["height"].get()),
-                    int(app.nums["fps"].get()),
-                    int(app.nums["bitrate_kbps"].get()),
+                    int(app.cfg["height"]),
+                    int(app.cfg["fps"]),
+                    int(app.cfg["bitrate_kbps"]),
                 )
             except (KeyError, TypeError, ValueError):
                 current = None
@@ -257,7 +257,7 @@ def run():
             pystray.MenuItem("Выход", lambda: events.put(("quit", None))),
         )
 
-    icon = pystray.Icon("ClipTool", image, "ClipTool - идёт запись", menu=build_tray_menu())
+    icon = pystray.Icon("ClipTool", image, "ClipTool", menu=build_tray_menu())
     icon.run_detached()
 
     def show():
@@ -266,6 +266,15 @@ def run():
         root.focus_force()
 
     def poll():
+        title = {
+            "off": "ClipTool — запись выключена",
+            "starting": "ClipTool — подготовка буфера",
+            "recording": "ClipTool — идёт запись",
+            "restarting": "ClipTool — восстановление записи",
+            "error": "ClipTool — ошибка записи",
+        }[app.get_capture_state()]
+        if icon.title != title:
+            icon.title = title
         while not events.empty():
             kind, text = events.get()
             if kind == "show":
@@ -288,14 +297,16 @@ def run():
             elif kind == "folder":
                 import subprocess
                 folder = app.cfg.get("save_dir", str(Path.home() / "Videos"))
-                Path(folder).mkdir(parents=True, exist_ok=True)
+                folder = Path(folder).expanduser()
+                folder.mkdir(parents=True, exist_ok=True)
                 os.startfile(folder)
             elif kind == "library":
                 show()  # окно настроек тоже показываем - библиотека открывается поверх него
                 app.open_library()
             elif kind == "saved":
                 try:
-                    show_toast(root)
+                    if not app.cfg["beep_on_save"]:
+                        show_toast(root)
                 except Exception:
                     print(traceback.format_exc())
             elif kind == "error":
@@ -315,6 +326,7 @@ def run():
     try:
         root.mainloop()
     finally:
+        app.engine.stop()
         icon.stop()
 
 

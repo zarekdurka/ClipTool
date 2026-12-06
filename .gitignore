@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+dist_installer/
+*.spec
+config.json
+*.log
+ffmpeg.exe
+system.wav
+mic.wav
