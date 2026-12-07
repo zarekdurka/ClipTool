@@ -1,0 +1,342 @@
+"""Полная запись экрана (отдельно от мгновенного повтора).
+
+Как это устроено:
+- видео пишет отдельный ffmpeg в один файл-кусок (mpegts: он переживает аварийное закрытие,
+  в отличие от mp4); та же функция захвата и тот же подбор кодировщика, что у повтора;
+- пауза = ffmpeg останавливается, продолжение = новый кусок; в конце куски склеиваются
+  без перекодирования;
+- звук (микрофон и системный) всё это время пишется на диск (см. _Spool в audio_buffer.py)
+  и в конце приклеивается к каждому куску по времени - так же, как к клипам;
+- итоговое сохранение идёт в фоновом потоке, поэтому можно сразу снова включить повтор.
+Пока идёт запись, мгновенный повтор не работает (это решает окно настроек, см. App).
+"""
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+
+import cliptool as core
+from audio_buffer import AudioBuffer, probe_duration
+
+REC_TMP = Path(tempfile.gettempdir()) / "ClipTool_rec"
+NO_WINDOW = 0x08000000
+
+IDLE, RECORDING, PAUSED = "idle", "recording", "paused"
+
+
+def recordings_dir(cfg):
+    """Папка для записей: заданная вручную или <папка клипов>\\Записи."""
+    custom = str(cfg.get("rec_dir") or "").strip()
+    return Path(custom) if custom else Path(cfg["save_dir"]) / "Записи"
+
+
+def capture_settings(cfg):
+    """Настройки захвата для записи: свои качество и FPS, остальное как у повтора."""
+    return {
+        "height": int(cfg.get("rec_height", 1080)),
+        "fps": int(cfg.get("rec_fps", 30)),
+        "bitrate_kbps": int(cfg.get("rec_bitrate_kbps", 12000)),
+        "monitor_mode": cfg.get("rec_monitor_mode") or cfg.get("monitor_mode", "0"),
+        "draw_mouse": cfg.get("draw_mouse", False),
+    }
+
+
+class FullRecorder:
+    def __init__(self, cfg, ffmpeg, audio, on_state=None, log=print):
+        self.cfg = cfg
+        self.ffmpeg = ffmpeg
+        self.audio = audio
+        self.on_state = on_state or (lambda state, info=None: None)
+        self.log = log
+        self.lock = threading.RLock()
+        self.state = IDLE
+        self.finalizing = 0          # сколько записей сейчас досохраняется в фоне
+        self.encoders = core.usable_encoders(ffmpeg)
+        saved = cfg.get("video_encoder")
+        self.enc_i = next((i for i, (n, _) in enumerate(self.encoders) if n == saved), 0)
+        self._reset_session()
+
+    # ---------- состояние ----------
+    def _reset_session(self):
+        self.session = None
+        self.parts = []              # [(путь, момент окончания)]
+        self.spools = {}
+        self.proc = None
+        self.part_path = None
+        self.part_started = 0.0
+        self.active_total = 0.0      # сколько секунд запись реально шла (без пауз)
+        self.active_since = 0.0
+        self.quick_fails = 0
+        self.confirmed = False
+        self.game = ""
+        self.began = None
+
+    def elapsed(self):
+        with self.lock:
+            extra = time.time() - self.active_since if self.state == RECORDING else 0.0
+            return self.active_total + extra
+
+    def _emit(self, state, info=None):
+        try:
+            self.on_state(state, info or {})
+        except Exception as e:
+            self.log(f"[rec] ошибка обработчика состояния: {e}")
+
+    # ---------- запуск, пауза, остановка ----------
+    def start(self, game):
+        with self.lock:
+            if self.state != IDLE:
+                return False
+            self._reset_session()
+            self.game = game
+            self.began = datetime.now()
+            self.session = REC_TMP / self.began.strftime("%Y%m%d-%H%M%S")
+            try:
+                self.session.mkdir(parents=True, exist_ok=True)
+            except OSError as e:
+                self.log(f"[!] не удалось создать временную папку записи: {e}")
+                self._reset_session()
+                return False
+            if self.audio is not None:
+                self.spools = self.audio.start_spool(self.session)
+            if not self._start_part():
+                self._discard_session()
+                return False
+            self.state = RECORDING
+            threading.Thread(target=self._watch, args=(self.session,), daemon=True).start()
+        self.log(f"[rec] запись началась: {self.game}, {self.encoders[self.enc_i][0]}")
+        self._emit(RECORDING)
+        return True
+
+    def pause(self):
+        with self.lock:
+            if self.state != RECORDING:
+                return False
+            self._finish_part()
+            self._spool_paused(True)
+            self.state = PAUSED
+        self.log("[rec] пауза")
+        self._emit(PAUSED)
+        return True
+
+    def resume(self):
+        with self.lock:
+            if self.state != PAUSED:
+                return False
+            self._spool_paused(False)
+            if not self._start_part():
+                self.log("[!] не удалось продолжить запись после паузы")
+                self._spool_paused(True)
+                return False
+            self.state = RECORDING
+        self.log("[rec] продолжение")
+        self._emit(RECORDING)
+        return True
+
+    def toggle_pause(self):
+        return self.pause() if self.state == RECORDING else self.resume()
+
+    def stop(self):
+        """Останавливает запись и в фоне собирает файл. Возвращает поток сохранения или None."""
+        with self.lock:
+            if self.state == IDLE:
+                return None
+            if self.state == RECORDING:
+                self._finish_part()
+            session, parts, spools = self.session, list(self.parts), self.spools
+            game, began, active, audio = self.game, self.began, self.active_total, self.audio
+            if self.audio is not None:
+                self.audio.detach_spool()
+            self.state = IDLE
+            self.finalizing += 1
+            self._reset_session()
+        self._emit(IDLE, {"saving": True})
+        t = threading.Thread(target=self._finalize,
+                             args=(session, parts, spools, game, began, active, audio), daemon=True)
+        t.start()
+        return t
+
+    # ---------- ffmpeg ----------
+    def _cmd(self, path):
+        name, args = self.encoders[self.enc_i]
+        return core.build_capture_cmd(self.ffmpeg, capture_settings(self.cfg), name, args,
+                                      ["-f", "mpegts", str(path)])
+
+    def _start_part(self):
+        path = self.session / f"part_{len(self.parts) + 1:03d}.ts"
+        try:
+            log_path = core.DATA / "ffmpeg_rec.log"
+            big = log_path.exists() and log_path.stat().st_size > 2_000_000
+            log = open(log_path, "wb" if big else "ab")
+            log.write(f"\n--- {datetime.now():%H:%M:%S} {self.encoders[self.enc_i][0]} ---\n"
+                      .encode("utf-8"))
+            self.proc = subprocess.Popen(
+                self._cmd(path), stdin=subprocess.PIPE, stdout=log, stderr=log,
+                creationflags=core.capture_flags(self.cfg))
+            log.close()  # у ffmpeg своя копия дескриптора
+        except OSError as e:
+            self.log(f"[!] ffmpeg для записи не запустился: {e}")
+            self.proc = None
+            return False
+        self.part_path = path
+        self.part_started = self.active_since = time.time()
+        return True
+
+    def _stop_proc(self):
+        proc = self.proc
+        if proc is None:
+            return
+        if proc.poll() is None:
+            try:
+                proc.stdin.write(b"q")
+                proc.stdin.flush()
+                proc.wait(timeout=10)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                except Exception:
+                    pass
+        try:
+            proc.stdin.close()
+        except Exception:
+            pass
+
+    def _finish_part(self):
+        """Останавливает текущий ffmpeg и запоминает его файл с моментом окончания."""
+        self._stop_proc()
+        self.proc = None
+        self.active_total += max(time.time() - self.active_since, 0.0)
+        path = self.part_path
+        if path is not None and path.is_file() and path.stat().st_size > 0:
+            self.parts.append((path, path.stat().st_mtime))
+        self.part_path = None
+
+    def _spool_paused(self, flag):
+        for sp in self.spools.values():
+            sp.paused = flag
+
+    def _watch(self, session):
+        """Следит за ffmpeg: если он упал, пробует другой кодировщик или перезапускается."""
+        while True:
+            time.sleep(0.5)
+            with self.lock:
+                if self.session != session or self.state == IDLE:
+                    return
+                if self.state != RECORDING or self.proc is None:
+                    continue
+                code = self.proc.poll()
+                if code is None:
+                    if not self.confirmed and time.time() - self.part_started > 10:
+                        self.confirmed = True  # стабильно работает - запоминаем для повтора и записи
+                        name = self.encoders[self.enc_i][0]
+                        if self.cfg.get("video_encoder") != name:
+                            self.cfg["video_encoder"] = name
+                            core.save_encoder_choice(name)
+                    continue
+                lived = time.time() - self.part_started
+                self.log(f"[rec] ffmpeg остановился сам (код {code}) через {lived:.0f} с")
+                self._finish_part()
+                self.quick_fails = self.quick_fails + 1 if lived < 8 else 0
+                if self.quick_fails >= 2:
+                    if self.enc_i + 1 < len(self.encoders):
+                        self.enc_i += 1
+                        self.quick_fails = 0
+                        self.confirmed = False
+                        self.log(f"[rec] пробую кодировщик {self.encoders[self.enc_i][0]}")
+                    else:
+                        self.log("[!] запись остановилась: ни один способ кодирования не "
+                                 f"заработал, подробности в {core.DATA / 'ffmpeg_rec.log'}")
+                        broken = True
+                        break
+                broken = not self._start_part()
+                if broken:
+                    self.log("[!] запись остановилась: ffmpeg не удалось перезапустить")
+                    break
+        # аварийное завершение: сохраняем то, что успели записать
+        self.stop()
+
+    # ---------- сохранение ----------
+    def _discard_session(self):
+        if self.audio is not None:
+            self.audio.detach_spool()
+        session = self.session
+        self._reset_session()
+        if session:
+            shutil.rmtree(session, ignore_errors=True)
+
+    def _mux_part(self, part, out, start, end, spools, session, audio):
+        """Один кусок видео + звук за его время -> mp4 (видео не перекодируется)."""
+        if spools and audio is not None:
+            off = float(self.cfg.get("audio_offset_ms", 0)) / 1000.0
+            tracks = []
+            try:
+                for name, wav in audio.dump_wavs_from_spool(
+                        str(session), spools, start + off, end + off):
+                    vol = (self.cfg["mic_volume"] if name == "mic"
+                           else self.cfg["system_volume"]) / 100
+                    tracks.append((wav, vol))
+                if tracks:
+                    AudioBuffer.run_mux(str(part), str(out), tracks, self.ffmpeg,
+                                        faststart=True)
+                    return
+            except Exception as e:
+                self.log(f"[rec] звук не приклеился ({e}), сохраняю этот кусок без звука")
+        subprocess.run([self.ffmpeg, "-y", "-i", str(part), "-c", "copy",
+                        "-movflags", "+faststart", str(out)],
+                       check=True, creationflags=NO_WINDOW,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def _finalize(self, session, parts, spools, game, began, active, audio):
+        result = {}
+        keep_session = False
+        try:
+            if not parts:
+                raise RuntimeError("ffmpeg не успел записать ни одного кадра")
+            out_dir = recordings_dir(self.cfg) / game
+            out_dir.mkdir(parents=True, exist_ok=True)
+            out = out_dir / (began.strftime("%d.%m.%Y %H-%M-%S") + ".mp4")
+            muxed = []
+            for i, (part, end_ts) in enumerate(parts):
+                dur = probe_duration(str(part), ffmpeg=self.ffmpeg)
+                target = session / f"mux_{i:03d}.mp4"
+                self._mux_part(part, target, end_ts - dur, end_ts, spools, session, audio)
+                muxed.append(target)
+            if len(muxed) == 1:
+                shutil.move(str(muxed[0]), str(out))
+            else:
+                lst = session / "list.txt"
+                lst.write_text("".join(f"file '{m.as_posix()}'\n" for m in muxed),
+                               encoding="utf-8")
+                subprocess.run([self.ffmpeg, "-y", "-f", "concat", "-safe", "0",
+                                "-i", str(lst), "-c", "copy", "-movflags", "+faststart",
+                                str(out)],
+                               check=True, creationflags=NO_WINDOW,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            result = {"path": str(out), "seconds": active}
+            self.log(f"[rec] запись сохранена ({active:.0f} с): {out}")
+        except Exception as e:
+            keep_session = bool(parts)
+            where = f" Необработанные куски лежат тут: {session}" if keep_session else ""
+            self.log(f"[!] запись не удалось сохранить: {e}.{where}")
+            result = {"error": str(e)}
+        finally:
+            for sp in spools.values():
+                sp.close()
+            if not keep_session:
+                shutil.rmtree(session, ignore_errors=True)
+            with self.lock:
+                self.finalizing = max(self.finalizing - 1, 0)
+            self._emit(IDLE, result)
+
+    def shutdown(self, timeout=300):
+        """При закрытии программы: остановить запись и дождаться сохранения файла."""
+        t = self.stop()
+        if t is not None:
+            t.join(timeout)
+        end = time.time() + timeout
+        while self.finalizing and time.time() < end:
+            time.sleep(0.2)
