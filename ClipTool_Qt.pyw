@@ -8,7 +8,7 @@ from PySide6.QtMultimediaWidgets import QVideoWidget
 import cliptool as core
 import cliptool_record as rec
 import hotkeys, sound_player, updater
-from cliptool_app import Engine, Hotkey, PRESETS, REC_PRESETS, AUDIO_RESTART_KEYS, VIDEO_RESTART_KEYS, HOTKEY_TITLES
+from engine import Engine, Hotkey, PRESETS, REC_PRESETS, AUDIO_RESTART_KEYS, VIDEO_RESTART_KEYS, HOTKEY_TITLES
 from audio_buffer import list_devices
 
 STYLE = """
@@ -23,19 +23,40 @@ QLabel#libraryPageTitle {font-size:24px;font-weight:700;}
 QLabel#librarySubtitle {font-size:13px;}
 QPushButton#ghostButton {background:transparent;border:1px solid #3c324e;}
 QPushButton#ghostButton:hover {background:#2a2338;border-color:#55446e;}
+QPushButton#ghostButton[accent="true"] {background:#8255e7;border:1px solid #9168f2;color:#ffffff;font-weight:600;}
+QPushButton#ghostButton[accent="true"]:hover {background:#9469f4;}
+QToolButton#fullscreenButton {background:#8255e7;color:white;border:1px solid #9168f2;border-radius:8px;padding:7px;}
+QToolButton#fullscreenButton:hover {background:#9469f4;}
+QToolButton#playbackButton {background:#8255e7;border:1px solid #9168f2;border-radius:10px;padding:5px;}
+QToolButton#playbackButton:hover {background:#9469f4;border-color:#a88af5;}
+QToolButton#playbackButton:pressed {background:#7044d0;}
+QToolButton#fullscreenClose {background:#8255e7;color:white;border:1px solid #9168f2;border-radius:10px;font-size:19px;font-weight:600;padding:0;} QToolButton#fullscreenClose:hover {background:#9469f4;border-color:#a88af5;}
 QWidget#videoHostCard {padding:8px;}
 QPushButton#miniPrimary {border-radius:13px;font-size:15px;font-weight:650;padding:13px;}
 QLabel#miniStatus {color:#b9aecb;font-size:12px;padding:2px 0;}
 QLabel#pageTitle {font-size:25px;font-weight:700;}
 QLabel {background:transparent;}
 QGroupBox {background:#211c2e;border:1px solid #30283e;border-radius:14px;margin-top:18px;padding:16px;}
+QGroupBox#indicatorSettingsBox {background:#faf8fd;border:1px solid #e7e0f0;}
+QGroupBox#indicatorSettingsBox[locked="true"] {background:#efedf2;border-color:#d7d3dd;color:#a6a1ad;}
+QGroupBox#indicatorSettingsBox[locked="true"] QComboBox,QGroupBox#indicatorSettingsBox[locked="true"] QSlider,QGroupBox#indicatorSettingsBox[locked="true"] QLabel {color:#a6a1ad;}
+QGroupBox#indicatorSettingsBox[locked="true"] QComboBox {background:#e6e3e9;border-color:#d8d4dd;color:#a6a1ad;}
+QGroupBox#indicatorSettingsBox[locked="true"] QSlider::groove:horizontal {background:#d9d5df;}
+QGroupBox#indicatorSettingsBox[locked="true"] QSlider::handle:horizontal {background:#b9b4c1;}
 QGroupBox::title {subcontrol-origin:margin;left:16px;padding:0 6px;color:#b9aecb;}
+QFormLayout {spacing:10px;}
+QLabel {qproperty-alignment: AlignVCenter;}
+QToolButton {background:#30283f;border:1px solid #3c324e;border-radius:10px;padding:8px 12px;min-height:20px;text-align:left;}
+QToolButton:hover {background:#403451;border-color:#55446e;}
 QPushButton,QComboBox,QSpinBox,QDoubleSpinBox,QLineEdit {background:#30283f;border:1px solid #3c324e;border-radius:10px;padding:8px 12px;min-height:20px;}
 QPushButton:hover,QComboBox:hover {background:#403451;border-color:#55446e;}
 QPushButton:pressed {background:#50406a;}
 QPushButton:disabled {color:#766e86;}
 QPushButton[accent="true"] {background:#8255e7;border-color:#9168f2;color:white;font-weight:600;}
 QPushButton[accent="true"]:hover {background:#9469f4;}
+
+QPushButton[recordAction="start"],QPushButton[recordAction="pause"],QPushButton[recordAction="stop"] {min-height:40px;padding:8px 10px;border-radius:10px;font-weight:600;}
+QWidget#settingCheckRow {min-height:28px;}
 QComboBox {padding-right:34px;combobox-popup:0;}
 QComboBox:on {border-color:#9271e8;background:#352b48;}
 QComboBox::drop-down {subcontrol-origin:padding;subcontrol-position:top right;border:0;width:30px;}
@@ -65,7 +86,17 @@ QScrollBar::handle:horizontal {background:#514765;border-radius:4px;min-width:28
 QScrollBar::handle:horizontal:hover {background:#79649f;}
 QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal {width:0;}
 QScrollBar::add-page:horizontal,QScrollBar::sub-page:horizontal {background:none;}
-QToolTip {background:#30283f;color:#ece8f5;border:1px solid #514465;padding:6px;}
+QToolTip {background:#e8e6eb;color:#514b59;border:0;padding:5px 7px;font:11px 'Segoe UI';}
+QPushButton#monitorPickerButton {background:#30283f;color:#ece8f5;border:1px solid #3c324e;border-radius:10px;padding:0 34px 0 12px;text-align:left;min-height:36px;max-height:36px;}
+QPushButton#monitorPickerButton:hover {background:#403451;border-color:#55446e;}
+QMenu#monitorPickerMenu {background:#252032;color:#ece8f5;border:1px solid #514465;border-radius:9px;padding:6px;}
+QWidget#monitorPickerRow {background:transparent;}
+QWidget#monitorPickerRow QCheckBox {spacing:9px;padding:4px 2px;color:#ece8f5;background:transparent;min-height:30px;}
+QCheckBox#monitorCheck {spacing:10px;padding:4px 2px;color:#ece8f5;background:transparent;min-height:32px;}
+QCheckBox#monitorCheck::indicator {width:16px;height:16px;image:url(@MONITOR_OFF@);}
+QCheckBox#monitorCheck::indicator:checked {width:16px;height:16px;image:url(@MONITOR_ON@);}
+QCheckBox#monitorCheck::indicator {width:16px;height:16px;image:url(@MONITOR_OFF@);}
+QCheckBox#monitorCheck::indicator:checked {width:16px;height:16px;image:url(@MONITOR_ON@);}
 QSlider::groove:horizontal {height:5px;background:#3c324e;border-radius:2px;} QSlider::sub-page:horizontal {background:#8255e7;border-radius:2px;}
 QSlider::handle:horizontal {background:#a78bfa;width:15px;margin:-5px 0;border-radius:7px;}
 QCheckBox {spacing:10px;} QCheckBox::indicator {width:36px;height:20px;image:url(@OFF@);} QCheckBox::indicator:checked {image:url(@ON@);} 
@@ -87,7 +118,9 @@ def style_sheet(theme="dark"):
     folder.mkdir(exist_ok=True)
     assets = {
         'DOWN': '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8"><path d="M2 2L6 6L10 2" fill="none" stroke="#b9aecb" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-        'UP': '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8"><path d="M2 6L6 2L10 6" fill="none" stroke="#b9aecb" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        'UP': '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8"><path d="M2 6L6 2L10 6" fill="none" stroke="#b9aecb" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+        'MONITOR_OFF': '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect x=".7" y=".7" width="14.6" height="14.6" rx="3" fill="#ffffff" stroke="#b8aec8" stroke-width="1.4"/></svg>',
+        'MONITOR_ON': '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect x=".7" y=".7" width="14.6" height="14.6" rx="3" fill="#8255e7" stroke="#8255e7" stroke-width="1.4"/><path d="M3.5 8.2L6.6 11.1L12.5 4.9" fill="none" stroke="#ffffff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>'
     }
     if theme == 'light':
         assets['DOWN'] = assets['DOWN'].replace('#b9aecb', '#756b86')
@@ -95,6 +128,7 @@ def style_sheet(theme="dark"):
     for key, color, cx in [('ON', '#8255e7', 26), ('OFF', '#d8d1e4' if theme == 'light' else '#463b58', 10)]:
         knob = '#ffffff' if theme == 'light' else '#ece8f5'
         assets[key] = f'<svg xmlns="http://www.w3.org/2000/svg" width="36" height="20"><rect width="36" height="20" rx="10" fill="{color}"/><circle cx="{cx}" cy="10" r="7" fill="{knob}"/></svg>'
+    globals()['_PICKER_ARROW_COLOR'] = '#756b86' if theme == 'light' else '#b9aecb'
     result = STYLE
     if theme == 'light':
         replacements = {
@@ -133,13 +167,33 @@ QPushButton#navButton:checked,QPushButton#navButton[navActive="true"] {backgroun
 QPushButton[themeChoice="true"] {padding:9px 12px;min-height:24px;background:#f0edf6;color:#292337;border:1px solid #ded8e9;}
 QPushButton[themeChoice="true"]:checked {background:#8255e7;border:1px solid #8c5bea;color:#ffffff;font-weight:600;}
 QFrame#libraryHeader,QFrame#quickTopCard,QFrame#libraryInfoCard,QFrame#libraryListCard,QFrame#libraryEditorCard,QWidget#videoHostCard,QFrame#libraryControlCard {background:#ffffff;border:1px solid #ded8e9;border-radius:16px;}
+QGroupBox#indicatorSettingsBox {background:#faf8fd;border:1px solid #e7e0f0;}
+QGroupBox#indicatorSettingsBox[locked="true"] {background:#efedf2;border-color:#d7d3dd;color:#a6a1ad;}
+QGroupBox#indicatorSettingsBox[locked="true"] QComboBox {background:#e6e3e9;border-color:#d8d4dd;color:#a6a1ad;}
+QGroupBox#indicatorSettingsBox[locked="true"] QLabel {color:#a6a1ad;}
+QGroupBox#indicatorSettingsBox[locked="true"] QSlider::groove:horizontal {background:#d9d5df;}
+QGroupBox#indicatorSettingsBox[locked="true"] QSlider::handle:horizontal {background:#b9b4c1;}
+QPushButton#monitorPickerButton {background:#f0edf6;color:#292337;border:1px solid #ded8e9;border-radius:10px;padding:0 34px 0 12px;text-align:left;min-height:36px;max-height:36px;}
+QPushButton#monitorPickerButton:hover {background:#e7e0f1;border-color:#cfc3e1;}
+QMenu#monitorPickerMenu {background:#ffffff;color:#292337;border:1px solid #ded8e9;border-radius:9px;padding:6px;}
+QCheckBox#monitorCheck {color:#292337;background:transparent;}
 QPushButton#ghostButton {background:transparent;border:1px solid #ded8e9;color:#514765;}
 QPushButton#ghostButton:hover {background:#eeeaf4;border-color:#cfc3e1;}
+QPushButton#ghostButton[accent="true"] {background:#8255e7;border:1px solid #8c5bea;color:#ffffff;font-weight:600;}
+QPushButton#ghostButton[accent="true"]:hover {background:#9469f4;}
+QToolButton#fullscreenButton {background:#8255e7;color:white;border:1px solid #8c5bea;border-radius:8px;padding:7px;}
+QToolButton#fullscreenButton:hover {background:#9469f4;}
 """
     else:
         result += """
 QFrame#sidebar {background:#191523;border:1px solid #30283e;border-radius:16px;}
 QFrame#replayCard {background:#211c2e;border:1px solid #30283e;border-radius:12px;}
+QGroupBox#indicatorSettingsBox {background:#211c2e;border:1px solid #3a304a;}
+QGroupBox#indicatorSettingsBox[locked="true"] {background:#292533;border-color:#40394b;color:#8f899b;}
+QGroupBox#indicatorSettingsBox[locked="true"] QComboBox {background:#332f3b;border-color:#484252;color:#8f899b;}
+QGroupBox#indicatorSettingsBox[locked="true"] QLabel {color:#8f899b;}
+QGroupBox#indicatorSettingsBox[locked="true"] QSlider::groove:horizontal {background:#484252;}
+QGroupBox#indicatorSettingsBox[locked="true"] QSlider::handle:horizontal {background:#777181;}
 QPushButton#navButton {color:#c9c1d8;text-align:left;padding:12px 14px;background:transparent;border:1px solid transparent;border-radius:10px;}
 QPushButton#navButton:hover {background:#2b2439;border-color:#39304a;}
 QPushButton#navButton:checked,QPushButton#navButton[navActive="true"] {background:#35294d;border:1px solid #5b4388;color:#ffffff;}
@@ -153,6 +207,154 @@ QPushButton#navButton:checked,QPushButton#navButton[navActive="true"] {backgroun
 
 class Bus(C.QObject):
     event = C.Signal(str, object)
+
+
+def as_bool(value):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in ('1', 'true', 'yes', 'on', 'y')
+    return bool(value)
+
+
+class AlignedFormLayout(W.QGridLayout):
+    """Two-column form with a fixed label column; unlike QFormLayout it never re-sizes per card."""
+    def __init__(self, parent=None, label_width=148):
+        super().__init__(parent)
+        self.label_width = int(label_width)
+        self._row = 0
+        self.setColumnMinimumWidth(0, self.label_width)
+        self.setColumnStretch(0, 0)
+        self.setColumnStretch(1, 1)
+        self.setHorizontalSpacing(14)
+        self.setVerticalSpacing(12)
+
+    def addRow(self, *args):
+        row = self._row
+        self._row += 1
+        if len(args) == 1:
+            item = args[0]
+            if isinstance(item, W.QWidget):
+                self.addWidget(item, row, 0, 1, 2)
+            elif isinstance(item, W.QLayout):
+                self.addLayout(item, row, 0, 1, 2)
+            else:
+                raise TypeError(f"Unsupported form row: {type(item).__name__}")
+            return
+        if len(args) != 2:
+            raise TypeError("addRow expects one or two arguments")
+        label, field = args
+        if isinstance(label, str):
+            label = W.QLabel(label)
+        if isinstance(label, W.QWidget):
+            label.setFixedWidth(self.label_width)
+            label.setSizePolicy(W.QSizePolicy.Policy.Fixed, W.QSizePolicy.Policy.Preferred)
+            if isinstance(label, W.QLabel):
+                label.setAlignment(C.Qt.AlignmentFlag.AlignLeft | C.Qt.AlignmentFlag.AlignVCenter)
+                self.addWidget(label, row, 0, C.Qt.AlignmentFlag.AlignLeft | C.Qt.AlignmentFlag.AlignVCenter)
+            else:
+                # Composite label rows (e.g. text + hover-info icon) are containers,
+                # not QLabel instances; align the container in the fixed label column.
+                self.addWidget(label, row, 0, C.Qt.AlignmentFlag.AlignVCenter)
+        elif isinstance(label, W.QLayout):
+            self.addLayout(label, row, 0)
+        else:
+            raise TypeError(f"Unsupported form label: {type(label).__name__}")
+        if isinstance(field, W.QWidget):
+            field.setSizePolicy(field.sizePolicy().horizontalPolicy(), W.QSizePolicy.Policy.Fixed)
+            self.addWidget(field, row, 1)
+        elif isinstance(field, W.QLayout):
+            self.addLayout(field, row, 1)
+        else:
+            raise TypeError(f"Unsupported form field: {type(field).__name__}")
+
+
+class InfoButton(W.QToolButton):
+    """Tiny info marker with a compact gray hover card (no native question cursor)."""
+    def __init__(self, text, parent=None):
+        super().__init__(parent)
+        self.setText('')
+        self.setFixedSize(18, 18)
+        self.setMinimumSize(18, 18)
+        self.setMaximumSize(18, 18)
+        self.setSizePolicy(W.QSizePolicy.Policy.Fixed, W.QSizePolicy.Policy.Fixed)
+        self.setContentsMargins(0, 0, 0, 0)
+        self._tip_text = str(text)
+        self.setAttribute(C.Qt.WidgetAttribute.WA_Hover, True)
+        self.setMouseTracking(True)
+        self.setCursor(C.Qt.CursorShape.ArrowCursor)
+        self.setFocusPolicy(C.Qt.FocusPolicy.NoFocus)
+        self.setToolTip('')
+        self.setStyleSheet(
+            'QToolButton{min-width:18px;max-width:18px;min-height:18px;max-height:18px;'
+            'border:0;border-radius:9px;background:transparent;padding:0;margin:0;}'
+            'QToolButton:hover{background:#eeecf1;}'
+        )
+        self._hover_timer = C.QTimer(self)
+        self._hover_timer.setSingleShot(True)
+        self._hover_timer.setInterval(280)
+        self._hover_timer.timeout.connect(self._show_hover_tip)
+        self._tip = W.QFrame(None, C.Qt.WindowType.ToolTip | C.Qt.WindowType.FramelessWindowHint)
+        self._tip.setAttribute(C.Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self._tip.setAttribute(C.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._tip.setStyleSheet("QFrame{background:#e8e6eb;border:0;border-radius:5px;} QLabel{color:#514b59;background:transparent;font:11px 'Segoe UI';padding:7px 9px;}")
+        tip_layout = W.QVBoxLayout(self._tip)
+        tip_layout.setContentsMargins(0, 0, 0, 0)
+        self._tip_label = W.QLabel(self._tip_text)
+        self._tip_label.setWordWrap(True)
+        self._tip_label.setMaximumWidth(260)
+        tip_layout.addWidget(self._tip_label)
+        self._tip.adjustSize()
+
+    def paintEvent(self, event):
+        painter = G.QPainter(self)
+        painter.setRenderHint(G.QPainter.RenderHint.Antialiasing, True)
+        hovered = self.underMouse()
+        border = G.QColor('#a6a0af' if hovered else '#b8b2c2')
+        ink = G.QColor('#625b6b' if hovered else '#8b8494')
+        if hovered:
+            painter.setBrush(G.QColor('#eeecf1'))
+            painter.setPen(G.Qt.PenStyle.NoPen)
+            painter.drawEllipse(self.rect().adjusted(1, 1, -1, -1))
+        painter.setBrush(G.Qt.BrushStyle.NoBrush)
+        painter.setPen(G.QPen(border, 1.15))
+        painter.drawEllipse(self.rect().adjusted(1, 1, -1, -1))
+        font = painter.font()
+        font.setFamily('Segoe UI')
+        font.setPixelSize(11)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(ink)
+        painter.drawText(self.rect().adjusted(0, -1, 0, 0), C.Qt.AlignmentFlag.AlignCenter, 'i')
+        painter.end()
+
+    def enterEvent(self, event):
+        self._hover_timer.start()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hover_timer.stop()
+        self._tip.hide()
+        super().leaveEvent(event)
+
+    def _show_hover_tip(self):
+        if not self.underMouse():
+            return
+        self._tip_label.setText(self._tip_text)
+        self._tip.adjustSize()
+        pos = self.mapToGlobal(C.QPoint(0, self.height() + 5))
+        screen = G.QGuiApplication.screenAt(pos) or G.QGuiApplication.primaryScreen()
+        if screen:
+            area = screen.availableGeometry()
+            x = max(area.left() + 6, min(pos.x(), area.right() - self._tip.width() - 6))
+            y = pos.y()
+            if y + self._tip.height() > area.bottom():
+                y = self.mapToGlobal(C.QPoint(0, -self._tip.height() - 5)).y()
+            self._tip.move(x, y)
+        self._tip.show()
+        self._tip.raise_()
 
 
 class DetailCombo(W.QComboBox):
@@ -375,6 +577,15 @@ class RangeSlider(W.QWidget):
 
 
 class SeekSlider(W.QSlider):
+    def __init__(self, orientation=C.Qt.Orientation.Horizontal, parent=None):
+        super().__init__(orientation, parent)
+        # The seek slider is always interactive. _locked is reserved for the
+        # separate range/trim control; leaving it undefined caused every click
+        # on the playback timeline to raise AttributeError and stop seeking.
+        self._locked = False
+        self.setTracking(True)
+        self.setMouseTracking(True)
+
     def _jump(self, event):
         option = W.QStyleOptionSlider()
         self.initStyleOption(option)
@@ -386,6 +597,9 @@ class SeekSlider(W.QSlider):
         self.setValue(W.QStyle.sliderValueFromPosition(self.minimum(), self.maximum(), max(0, min(span, x)), span, option.upsideDown))
 
     def mousePressEvent(self, event):
+        if self._locked:
+            event.ignore()
+            return
         if event.button() == C.Qt.MouseButton.LeftButton:
             self.setFocus()
             self.setSliderDown(True)
@@ -450,19 +664,170 @@ class FramePreview(W.QWidget):
 
 
 class ClickableVideoWidget(QVideoWidget):
-    """Native Qt video surface that also toggles playback on left click."""
+    """Native video surface; distinguishes a click from a fullscreen drag."""
     clicked = C.Signal()
+    wheelZoom = C.Signal(int)
+    dragDelta = C.Signal(int, int)
+    _press_pos = None
+    _dragged = False
 
     def mousePressEvent(self, event):
         if event.button() == C.Qt.MouseButton.LeftButton:
-            self.clicked.emit()
+            self._press_pos = event.position().toPoint()
+            self._dragged = False
             event.accept()
             return
         super().mousePressEvent(event)
 
+    def mouseMoveEvent(self, event):
+        if self._press_pos is not None and event.buttons() & C.Qt.MouseButton.LeftButton:
+            pos = event.position().toPoint()
+            delta = pos - self._press_pos
+            if abs(delta.x()) + abs(delta.y()) > 4:
+                self._dragged = True
+                self.dragDelta.emit(delta.x(), delta.y())
+                self._press_pos = pos
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == C.Qt.MouseButton.LeftButton:
+            if self._press_pos is not None and not self._dragged:
+                self.clicked.emit()
+            self._press_pos = None
+            self._dragged = False
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def wheelEvent(self, event):
+        self.wheelZoom.emit(1 if event.angleDelta().y() > 0 else -1)
+        event.accept()
+
+
+class VideoViewport(W.QWidget):
+    """Clips the native video surface while allowing zoom and pan in fullscreen."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.video = ClickableVideoWidget(self)
+        self.zoom = 1.0
+        self.offset = C.QPoint(0, 0)
+        self.fullscreen = False
+        self.video.wheelZoom.connect(self.zoom_step)
+        self.video.dragDelta.connect(self.pan)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._layout_video()
+
+    def _layout_video(self):
+        w, h = self.width(), self.height()
+        sw, sh = int(w * self.zoom), int(h * self.zoom)
+        if self.zoom <= 1.001:
+            self.offset = C.QPoint(0, 0)
+        self.video.setGeometry((w - sw) // 2 + self.offset.x(),
+                               (h - sh) // 2 + self.offset.y(), sw, sh)
+
+    def set_fullscreen(self, enabled):
+        self.fullscreen = bool(enabled)
+        if not enabled:
+            self.zoom = 1.0
+            self.offset = C.QPoint(0, 0)
+        self._layout_video()
+
+    def zoom_step(self, direction):
+        if not self.fullscreen:
+            return
+        self.zoom = max(1.0, min(4.0, self.zoom * (1.15 if direction > 0 else 1 / 1.15)))
+        if self.zoom <= 1.001:
+            self.offset = C.QPoint(0, 0)
+        self._layout_video()
+
+    def pan(self, dx, dy):
+        if not self.fullscreen or self.zoom <= 1.001:
+            return
+        max_x = int(self.width() * (self.zoom - 1) / 2)
+        max_y = int(self.height() * (self.zoom - 1) / 2)
+        self.offset.setX(max(-max_x, min(max_x, self.offset.x() + dx)))
+        self.offset.setY(max(-max_y, min(max_y, self.offset.y() + dy)))
+        self._layout_video()
+
 
 class StillFrameBus(C.QObject):
     ready = C.Signal(int, bytes, str)
+
+
+def make_close_icon(color="#ffffff", size=18):
+    """Draw a perfectly centered close glyph instead of relying on font glyph metrics."""
+    pixmap = G.QPixmap(size, size)
+    pixmap.fill(C.Qt.GlobalColor.transparent)
+    painter = G.QPainter(pixmap)
+    painter.setRenderHint(G.QPainter.RenderHint.Antialiasing, True)
+    pen = G.QPen(G.QColor(color), 1.8, C.Qt.PenStyle.SolidLine,
+                 C.Qt.PenCapStyle.RoundCap, C.Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    margin = size * 0.29
+    painter.drawLine(C.QPointF(margin, margin), C.QPointF(size-margin, size-margin))
+    painter.drawLine(C.QPointF(size-margin, margin), C.QPointF(margin, size-margin))
+    painter.end()
+    return G.QIcon(pixmap)
+
+
+def make_fullscreen_icon(color="#ffffff", size=20):
+    """Four crisp corner brackets, matching the purple fullscreen button reference."""
+    pixmap = G.QPixmap(size, size)
+    pixmap.fill(C.Qt.GlobalColor.transparent)
+    painter = G.QPainter(pixmap)
+    painter.setRenderHint(G.QPainter.RenderHint.Antialiasing, True)
+    pen = G.QPen(G.QColor(color), max(1.8, size * 0.105), C.Qt.PenStyle.SolidLine,
+                 C.Qt.PenCapStyle.SquareCap, C.Qt.PenJoinStyle.MiterJoin)
+    painter.setPen(pen)
+    m = size * 0.16
+    arm = size * 0.25
+    # Top-left, top-right, bottom-left, bottom-right corner brackets.
+    painter.drawLine(C.QPointF(m, m + arm), C.QPointF(m, m))
+    painter.drawLine(C.QPointF(m, m), C.QPointF(m + arm, m))
+    painter.drawLine(C.QPointF(size - m - arm, m), C.QPointF(size - m, m))
+    painter.drawLine(C.QPointF(size - m, m), C.QPointF(size - m, m + arm))
+    painter.drawLine(C.QPointF(m, size - m - arm), C.QPointF(m, size - m))
+    painter.drawLine(C.QPointF(m, size - m), C.QPointF(m + arm, size - m))
+    painter.drawLine(C.QPointF(size - m - arm, size - m), C.QPointF(size - m, size - m))
+    painter.drawLine(C.QPointF(size - m, size - m), C.QPointF(size - m, size - m - arm))
+    painter.end()
+    return G.QIcon(pixmap)
+
+
+def make_playback_icon(paused=False, color="#ffffff", size=22):
+    """Outlined square with a play triangle / pause bars, matching the reference icon."""
+    pixmap = G.QPixmap(size, size)
+    pixmap.fill(C.Qt.GlobalColor.transparent)
+    painter = G.QPainter(pixmap)
+    painter.setRenderHint(G.QPainter.RenderHint.Antialiasing, True)
+    inset = size * 0.08
+    frame = C.QRectF(inset, inset, size - inset * 2, size - inset * 2)
+    pen = G.QPen(G.QColor(color), max(1.5, size * 0.095), C.Qt.PenStyle.SolidLine,
+                 C.Qt.PenCapStyle.RoundCap, C.Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(C.Qt.BrushStyle.NoBrush)
+    painter.drawRoundedRect(frame, size * 0.13, size * 0.13)
+    painter.setPen(C.Qt.PenStyle.NoPen)
+    painter.setBrush(G.QColor(color))
+    if paused:
+        bar_w = size * 0.12
+        top = size * 0.30
+        height = size * 0.40
+        gap = size * 0.12
+        x1 = (size - (bar_w * 2 + gap)) / 2
+        painter.drawRoundedRect(C.QRectF(x1, top, bar_w, height), 1.0, 1.0)
+        painter.drawRoundedRect(C.QRectF(x1 + bar_w + gap, top, bar_w, height), 1.0, 1.0)
+    else:
+        points = [C.QPointF(size * 0.40, size * 0.29),
+                  C.QPointF(size * 0.68, size * 0.50),
+                  C.QPointF(size * 0.40, size * 0.71)]
+        painter.drawPolygon(G.QPolygonF(points))
+    painter.end()
+    return G.QIcon(pixmap)
 
 
 class Library(W.QWidget):
@@ -501,10 +866,24 @@ class Library(W.QWidget):
         header_row.addStretch()
         back = W.QPushButton('Главное меню')
         back.setObjectName('ghostButton')
+        back.setProperty('accent', True)
         back.clicked.connect(self.close)
         header_row.addWidget(back)
-        root.addWidget(header_card)
         self.back_button = back
+        self.full_close = W.QToolButton(header_card)
+        self.full_close.setText('')
+        self.full_close.setIcon(make_close_icon())
+        self.full_close.setIconSize(C.QSize(16, 16))
+        self.full_close.setToolButtonStyle(C.Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.full_close.setToolTip('Выйти из полноэкранного режима (Esc)')
+        self.full_close.setObjectName('fullscreenClose')
+        self.full_close.setFixedSize(34, 34)
+        self.full_close.setCursor(C.Qt.CursorShape.ArrowCursor)
+        self.full_close.clicked.connect(self.exit_large_editor)
+        self.full_close.hide()
+        header_row.addWidget(self.full_close)
+        root.addWidget(header_card)
+        self.header_card = header_card
 
         split = W.QSplitter()
         self.split = split
@@ -569,10 +948,11 @@ class Library(W.QWidget):
         self.video_stack = W.QStackedWidget(self.video_host)
         self.preview_layer = FramePreview(self.video_stack)
         self.preview_layer.clicked.connect(self.play)
-        self.video_widget = ClickableVideoWidget(self.video_stack)
+        self.video_viewport = VideoViewport(self.video_stack)
+        self.video_widget = self.video_viewport.video
         self.video_widget.clicked.connect(self.play)
         self.video_stack.addWidget(self.preview_layer)
-        self.video_stack.addWidget(self.video_widget)
+        self.video_stack.addWidget(self.video_viewport)
         self.video_stack.setCurrentWidget(self.preview_layer)
         video_layout.addWidget(self.video_stack)
         rl.addWidget(self.video_host, 1)
@@ -610,8 +990,15 @@ class Library(W.QWidget):
         rl.addWidget(self.seek)
 
         ctrl = W.QHBoxLayout()
+        ctrl.setSpacing(10)
         rl.addLayout(ctrl)
-        play = W.QPushButton('Воспроизвести')
+        play = W.QToolButton()
+        play.setObjectName('playbackButton')
+        play.setIcon(make_playback_icon(False))
+        play.setIconSize(C.QSize(20, 20))
+        play.setFixedSize(42, 38)
+        play.setToolTip('Воспроизвести')
+        play.setCursor(C.Qt.CursorShape.PointingHandCursor)
         self.play_button = play
         self.player.playbackStateChanged.connect(self._play_state_changed)
         play.clicked.connect(self.play)
@@ -630,8 +1017,14 @@ class Library(W.QWidget):
         volume_label.setFixedWidth(42)
         vol.valueChanged.connect(lambda n: volume_label.setText(f'{n}%'))
         ctrl.addWidget(volume_label)
-        full = W.QPushButton('Полный экран')
+        full = W.QToolButton()
+        full.setIcon(make_fullscreen_icon())
+        full.setIconSize(C.QSize(20, 20))
+        full.setFixedSize(38, 38)
+        full.setToolTip('Полный экран')
+        full.setObjectName('fullscreenButton')
         self.full_button = full
+        full.setToolTip('Полный экран')
         full.clicked.connect(self.toggle_large_editor)
         self.escape_shortcut = G.QShortcut(G.QKeySequence("Escape"), self)
         self.escape_shortcut.setContext(C.Qt.ShortcutContext.WindowShortcut)
@@ -662,12 +1055,11 @@ class Library(W.QWidget):
         self.name = W.QLineEdit()
         self.start.valueChanged.connect(self._trim_from_spin)
         self.end.valueChanged.connect(self._trim_from_spin)
-        form.addWidget(W.QLabel('Начало, сек'), 0, 0)
-        form.addWidget(self.start, 0, 1)
-        form.addWidget(W.QLabel('Конец, сек'), 0, 2)
-        form.addWidget(self.end, 0, 3)
-        form.addWidget(W.QLabel('Имя'), 1, 0)
-        form.addWidget(self.name, 1, 1, 1, 3)
+        # Numeric trim controls remain internal for precise FFmpeg bounds; the UI is slider-only.
+        self.start.setParent(trim_box); self.end.setParent(trim_box)
+        self.start.hide(); self.end.hide()
+        form.addWidget(W.QLabel('Имя'), 0, 0)
+        form.addWidget(self.name, 0, 1, 1, 3)
         form.setColumnStretch(1, 1)
         form.setColumnStretch(3, 1)
         trim_layout.addLayout(form)
@@ -695,6 +1087,9 @@ class Library(W.QWidget):
         self.refresh()
         self._open_anim = fade_in_widget(self, 220)
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+
     def eventFilter(self, obj, event):
         if (event.type() in (C.QEvent.Type.KeyPress, C.QEvent.Type.ShortcutOverride)
                 and isinstance(obj, W.QWidget) and obj.window() == self
@@ -713,19 +1108,20 @@ class Library(W.QWidget):
 
     def _play_state_changed(self, state):
         playing = state == QMediaPlayer.PlaybackState.PlayingState
-        self.play_button.setText('Пауза' if playing else 'Воспроизвести')
+        self.play_button.setIcon(make_playback_icon(playing))
+        self.play_button.setToolTip('Пауза' if playing else 'Воспроизвести')
         if playing:
             self._has_started_playback = True
-            self.video_stack.setCurrentWidget(self.video_widget)
+            self.video_stack.setCurrentWidget(self.video_viewport)
         elif self._has_started_playback and self.path:
             # Keep QVideoWidget visible while paused or at end: it retains the
             # last decoded frame, rather than switching back to the initial PNG.
-            self.video_stack.setCurrentWidget(self.video_widget)
+            self.video_stack.setCurrentWidget(self.video_viewport)
 
     def _show_frame_preview(self):
         # Used for pause and scrubbing: show the player-rendered frame.
         if self.path:
-            self.video_stack.setCurrentWidget(self.video_widget)
+            self.video_stack.setCurrentWidget(self.video_viewport)
         else:
             self.video_stack.setCurrentWidget(self.preview_layer)
 
@@ -787,7 +1183,10 @@ class Library(W.QWidget):
         self.left_panel.hide()
         self.middle_panel.hide()
         self.back_button.hide()
-        self.full_button.setText('Выйти из полного экрана (Esc)')
+        self.full_button.hide()
+        self.full_close.show()
+        self.full_close.raise_()
+        self.video_viewport.set_fullscreen(True)
         self.showFullScreen()
 
     def exit_large_editor(self):
@@ -800,7 +1199,9 @@ class Library(W.QWidget):
         self.left_panel.show()
         self.middle_panel.show()
         self.back_button.show()
-        self.full_button.setText('Полный экран')
+        self.full_button.show()
+        self.full_close.hide()
+        self.video_viewport.set_fullscreen(False)
         if self._saved_split_sizes:
             self.split.setSizes(self._saved_split_sizes)
 
@@ -955,6 +1356,11 @@ class Library(W.QWidget):
     def _media_status(self, status):
         if status == QMediaPlayer.MediaStatus.InvalidMedia:
             self.owner.bus.event.emit('error', 'Не удалось открыть этот видеофайл. Возможно, MP4 ещё не завершён или повреждён.')
+        elif status in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
+            # A seek requested during media loading is applied as soon as Qt reports
+            # the file ready/seekable. Do not start playback as a side effect.
+            if self._pending_seek_position and self.player.isSeekable():
+                C.QTimer.singleShot(0, self._apply_pending_seek)
         # Deliberately do not call play() here. Loading a selected item is preview-only.
 
     def _position_changed(self, pos):
@@ -1022,7 +1428,7 @@ class Library(W.QWidget):
         if self.player.isSeekable():
             self.player.setPosition(pos)
         self._has_started_playback = True
-        self.video_stack.setCurrentWidget(self.video_widget)
+        self.video_stack.setCurrentWidget(self.video_viewport)
         self.player.play()
 
     def rename(self):
@@ -1098,6 +1504,366 @@ class Library(W.QWidget):
         self.hide()
         self.owner.show()
         e.accept()
+
+
+_PICKER_ARROW_COLOR = '#b9aecb'
+
+
+class MonitorPickerButton(W.QPushButton):
+    """Combo-like button with a hand-drawn arrow matching DetailCombo exactly."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName('monitorPickerButton')
+        self.setCursor(C.Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(C.Qt.FocusPolicy.StrongFocus)
+        self.setSizePolicy(W.QSizePolicy.Policy.Expanding, W.QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(38)
+        # Do not use QPushButton.setMenu(): its native menu-indicator is the source
+        # of the mismatched arrow and text inset on Windows styles.
+        self._menu = None
+
+    def setPopupMenu(self, menu):
+        self._menu = menu
+        self.clicked.connect(self._show_menu)
+
+    def _show_menu(self):
+        if self._menu is not None:
+            self._menu.popup(self.mapToGlobal(C.QPoint(0, self.height())))
+
+    def paintEvent(self, event):
+        # Фон, рамка и текст рисуются обычным стилем (как у остальных списков),
+        # поверх добавляется только стрелка ровно там же, где у QComboBox.
+        super().paintEvent(event)
+        painter = G.QPainter(self)
+        painter.setRenderHint(G.QPainter.RenderHint.Antialiasing, True)
+        # QComboBox::drop-down: 30px справа внутри рамки 1px, стрелка 12x8 по центру.
+        arrow_rect = C.QRectF(self.width() - 1 - 30 + (30 - 12) / 2, (self.height() - 8) / 2, 12, 8)
+        path = G.QPainterPath()
+        path.moveTo(arrow_rect.x() + 2, arrow_rect.y() + 2)
+        path.lineTo(arrow_rect.x() + 6, arrow_rect.y() + 6)
+        path.lineTo(arrow_rect.x() + 10, arrow_rect.y() + 2)
+        color = G.QColor(_PICKER_ARROW_COLOR)
+        if not self.isEnabled():
+            color.setAlpha(110)
+        pen = G.QPen(color, 1.7, C.Qt.PenStyle.SolidLine, C.Qt.PenCapStyle.RoundCap, C.Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(C.Qt.BrushStyle.NoBrush)
+        painter.drawPath(path)
+
+
+class MonitorPicker(W.QWidget):
+    """Persistent multi-select monitor menu with aligned square checkboxes."""
+    selectionChanged = C.Signal(str)
+
+    def __init__(self, value="0", parent=None):
+        super().__init__(parent)
+        self._value = str(value or "0")
+        self.button = MonitorPickerButton(self)
+        self.setFixedHeight(38)
+        self.menu = W.QMenu(self.button)
+        self.menu.setObjectName('monitorPickerMenu')
+        self.menu.setMinimumWidth(270)
+        self.button.setPopupMenu(self.menu)
+        row_layout = W.QHBoxLayout(self)
+        row_layout.setContentsMargins(0, 0, 0, 0)
+        row_layout.setSpacing(0)
+        row_layout.addWidget(self.button)
+        self._actions = []
+        self._boxes = {}
+        self.rebuild()
+
+    def rebuild(self):
+        self.menu.clear()
+        self._actions.clear()
+        self._boxes.clear()
+        available = core.get_monitors()
+        selected = set(core.parse_monitor_selection(self._value))
+        for name, idx in available:
+            action = W.QWidgetAction(self.menu)
+            row = W.QWidget()
+            row.setObjectName('monitorPickerRow')
+            row.setMinimumWidth(250)
+            row.setMinimumHeight(40)
+            row_layout = W.QHBoxLayout(row)
+            row_layout.setContentsMargins(10, 3, 10, 3)
+            row_layout.setSpacing(10)
+            box = W.QCheckBox(f'{name}  ·  Экран {idx + 1}')
+            box.setObjectName('monitorCheck')
+            box.setSizePolicy(W.QSizePolicy.Policy.Expanding, W.QSizePolicy.Policy.Fixed)
+            box.setMinimumWidth(0)
+            box.setChecked(idx in selected)
+            box.setMinimumHeight(32)
+            # Scoped object-name styling overrides the global pill switch only in this menu.
+            box.toggled.connect(lambda checked, i=idx: self._toggle(i, checked))
+            row_layout.addWidget(box, 1)
+            action.setDefaultWidget(row)
+            self.menu.addAction(action)
+            self._actions.append(action)
+            self._boxes[idx] = box
+        self._update_text()
+
+    def _toggle(self, idx, checked):
+        selected = set(core.parse_monitor_selection(self._value))
+        if checked:
+            selected.add(idx)
+        else:
+            selected.discard(idx)
+        if not selected:
+            selected.add(idx)
+            box = self._boxes.get(idx)
+            if box is not None:
+                with C.QSignalBlocker(box):
+                    box.setChecked(True)
+        self._value = ",".join(str(i) for i in sorted(selected))
+        self._update_text()
+        self.selectionChanged.emit(self._value)
+
+    def _update_text(self):
+        monitors = core.get_monitors()
+        selected = set(core.parse_monitor_selection(self._value))
+        names = [name for name, idx in monitors if idx in selected]
+        count = len(names)
+        if count == 1:
+            caption = names[0]
+        else:
+            caption = f'{count} монитора выбрано'
+        self.button.setText(caption)
+        self.button.setMinimumWidth(0)
+        self.button.setSizePolicy(W.QSizePolicy.Policy.Expanding, W.QSizePolicy.Policy.Fixed)
+        self.button.setToolTip('Выбрано: ' + (', '.join(names) if names else 'нет'))
+        self.button.setFixedHeight(38)
+
+    def setValue(self, value):
+        value = str(value or "0")
+        if value == self._value:
+            return
+        self._value = value
+        self.rebuild()
+
+    def value(self):
+        return self._value
+
+
+class ReplayIndicator(W.QWidget):
+    """Draggable topmost replay indicator with configurable corner, monitor, size and color."""
+    positionChanged = C.Signal(int, int, str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent, C.Qt.WindowType.Tool | C.Qt.WindowType.FramelessWindowHint |
+                         C.Qt.WindowType.WindowStaysOnTopHint)
+        self._enabled = True
+        self._active = True
+        self._size = 34
+        self._color = 'white'
+        self._corner = 'bottom_right'
+        self._monitor = '0'
+        self._custom_x = 900
+        self._custom_y = 900
+        self._drag_offset = None
+        self._drag_screen = None
+        self._locked = False
+        self._last_target = None
+        # Keep animation objects alive for the lifetime of the indicator.
+        # DeleteWhenStopped left stale Python wrappers behind and caused
+        # "Internal C++ object already deleted" on the next timer tick.
+        self._size_anim = C.QVariantAnimation(self)
+        self._size_anim.setDuration(180)
+        self._size_anim.setEasingCurve(C.QEasingCurve.Type.OutCubic)
+        self._size_anim.valueChanged.connect(lambda value: self._apply_size(int(value)))
+        self.setFixedSize(self._size, self._size)
+        self.setAttribute(C.Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(C.Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setWindowTitle('ClipTool replay status')
+        self.setCursor(C.Qt.CursorShape.OpenHandCursor)
+        self._apply_window_flags()
+
+    def _apply_window_flags(self):
+        if os.name != 'nt':
+            return
+        try:
+            hwnd = int(self.winId())
+            user32 = ctypes.windll.user32
+            ex = user32.GetWindowLongW(hwnd, -20)
+            # Locked overlay becomes click-through; unlocked overlay can be dragged.
+            if self._locked:
+                ex |= 0x20  # WS_EX_TRANSPARENT
+            else:
+                ex &= ~0x20
+            ex |= 0x80000 | 0x80 | 0x08000000  # LAYERED | TOOLWINDOW | NOACTIVATE
+            user32.SetWindowLongW(hwnd, -20, ex)
+        except Exception:
+            pass
+
+    def set_locked(self, locked):
+        locked = bool(locked)
+        if locked == self._locked:
+            return
+        self._locked = locked
+        self._drag_offset = None
+        self._drag_screen = None
+        self.setCursor(C.Qt.CursorShape.ArrowCursor if locked else C.Qt.CursorShape.OpenHandCursor)
+        self.setAttribute(C.Qt.WidgetAttribute.WA_TransparentForMouseEvents, locked)
+        self._apply_window_flags()
+
+    def set_size(self, size, animate=True):
+        size = max(20, min(64, int(size)))
+        if size == self._size and self.width() == size:
+            return
+        self._size = size
+        try:
+            if self._size_anim.state() == C.QAbstractAnimation.State.Running:
+                self._size_anim.stop()
+        except RuntimeError:
+            # Defensive recovery for a wrapper invalidated by an older build.
+            self._size_anim = C.QVariantAnimation(self)
+            self._size_anim.setDuration(180)
+            self._size_anim.setEasingCurve(C.QEasingCurve.Type.OutCubic)
+            self._size_anim.valueChanged.connect(lambda value: self._apply_size(int(value)))
+        if animate:
+            self._size_anim.setStartValue(self.width())
+            self._size_anim.setEndValue(size)
+            self._size_anim.start()
+        else:
+            self._apply_size(size)
+        self._last_target = None
+
+    def _apply_size(self, size):
+        center = self.geometry().center()
+        self.setFixedSize(size, size)
+        self.move(center.x() - size // 2, center.y() - size // 2)
+        self.update()
+
+    def _target_screen(self):
+        screens = G.QGuiApplication.screens()
+        try:
+            idx = int(self._monitor)
+        except (TypeError, ValueError):
+            idx = 0
+        if 0 <= idx < len(screens):
+            return screens[idx]
+        return G.QGuiApplication.primaryScreen()
+
+    def _target_position(self, screen):
+        area = screen.availableGeometry()
+        margin = 20
+        if self._corner == 'custom':
+            x = area.left() + int(max(0, min(1000, self._custom_x)) / 1000 * max(0, area.width() - self.width()))
+            y = area.top() + int(max(0, min(1000, self._custom_y)) / 1000 * max(0, area.height() - self.height()))
+            return C.QPoint(x, y)
+        positions = {
+            'top_left': C.QPoint(area.left() + margin, area.top() + margin),
+            'top_right': C.QPoint(area.right() - self.width() - margin, area.top() + margin),
+            'bottom_left': C.QPoint(area.left() + margin, area.bottom() - self.height() - margin),
+            'bottom_right': C.QPoint(area.right() - self.width() - margin, area.bottom() - self.height() - margin),
+        }
+        return positions.get(self._corner, positions['bottom_right'])
+
+    def set_state(self, enabled, visible=True, cfg=None):
+        enabled, visible = bool(enabled), bool(visible)
+        cfg = cfg or {}
+        self._active, self._enabled = enabled, visible
+        self._corner = str(cfg.get('indicator_corner', 'bottom_right'))
+        self._monitor = str(cfg.get('indicator_monitor', '0'))
+        self._custom_x = int(cfg.get('indicator_custom_x', 900))
+        self._custom_y = int(cfg.get('indicator_custom_y', 900))
+        self._color = str(cfg.get('indicator_color', 'white'))
+        self.set_locked(bool(cfg.get('indicator_locked', False)))
+        self.set_size(cfg.get('indicator_size', 34), animate=True)
+        if not visible:
+            if self.isVisible():
+                self.hide()
+            return
+        screen = self._target_screen()
+        if screen:
+            target = self._target_position(screen)
+            if self._drag_offset is None and self.pos() != target:
+                # Corner/monitor/custom-position changes are intentional teleports,
+                # not animated travel across the desktop.
+                # Position changes are instant teleports; never animate travel.
+                self.move(target)
+                self._last_target = target
+        if not self.isVisible():
+            self.show()
+            self.raise_()
+            self._apply_window_flags()
+        self.update()
+
+    def mousePressEvent(self, event):
+        if event.button() == C.Qt.MouseButton.LeftButton:
+            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            self._drag_screen = self._target_screen()
+            self.setCursor(C.Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._locked:
+            event.ignore()
+            return
+        if self._drag_offset is not None and event.buttons() & C.Qt.MouseButton.LeftButton:
+            screen = G.QGuiApplication.screenAt(event.globalPosition().toPoint()) or self._drag_screen or self._target_screen()
+            area = screen.availableGeometry()
+            pos = event.globalPosition().toPoint() - self._drag_offset
+            x = max(area.left(), min(pos.x(), area.right() - self.width() + 1))
+            y = max(area.top(), min(pos.y(), area.bottom() - self.height() + 1))
+            self.move(x, y)
+            self._drag_screen = screen
+            self._last_target = C.QPoint(x, y)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._locked:
+            event.ignore()
+            return
+        if event.button() == C.Qt.MouseButton.LeftButton and self._drag_offset is not None:
+            self._drag_offset = None
+            self.setCursor(C.Qt.CursorShape.OpenHandCursor)
+            screen = self._drag_screen or self._target_screen()
+            area = screen.availableGeometry()
+            max_x = max(1, area.width() - self.width())
+            max_y = max(1, area.height() - self.height())
+            nx = int(round((self.x() - area.left()) * 1000 / max_x))
+            ny = int(round((self.y() - area.top()) * 1000 / max_y))
+            screens = G.QGuiApplication.screens()
+            if screen in screens:
+                self._monitor = str(screens.index(screen))
+            self._corner = 'custom'
+            self.positionChanged.emit(max(0, min(1000, nx)), max(0, min(1000, ny)), self._monitor)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, event):
+        p = G.QPainter(self)
+        p.setRenderHint(G.QPainter.RenderHint.Antialiasing)
+        s = self.width()
+        margin = max(2, int(s * .08))
+        outer = C.QRectF(margin, margin, s - 2 * margin, s - 2 * margin)
+        # Contrast treatment is inverted as a complete pair:
+        # white mark = white fill + dark outline; black mark = black fill + white outline.
+        is_white = self._color != 'black'
+        outer_edge = G.QColor('#17131f' if is_white else '#ffffff')
+        inner_edge = G.QColor('#17131f' if is_white else '#ffffff')
+        halo = G.QColor('#ffffff' if is_white else '#17131f')
+        p.setPen(G.QPen(halo, max(2.2, s * .075)))
+        p.setBrush(G.QColor('#17131f' if is_white else '#ffffff'))
+        p.drawEllipse(outer)
+        inset = max(5, int(s * .25))
+        inner = C.QRectF(inset, inset, s - 2 * inset, s - 2 * inset)
+        base = G.QColor('#ffffff' if is_white else '#000000')
+        if self._active:
+            p.setPen(G.QPen(inner_edge, max(1.4, s * .045)))
+            p.setBrush(base)
+            p.drawEllipse(inner)
+        else:
+            p.setPen(G.QPen(base, max(2, s * .08)))
+            p.setBrush(C.Qt.BrushStyle.NoBrush)
+            p.drawEllipse(inner.adjusted(1, 1, -1, -1))
+            p.drawLine(int(s*.28), int(s*.72), int(s*.72), int(s*.28))
+
 
 
 class HotkeyField(W.QGroupBox):
@@ -1309,6 +2075,8 @@ class RoundedPopup(W.QWidget):
     def __init__(self, theme='dark'):
         super().__init__(None, C.Qt.WindowType.Popup | C.Qt.WindowType.FramelessWindowHint)
         self.setAttribute(C.Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(C.Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setAttribute(C.Qt.WidgetAttribute.WA_StyledBackground, False)
         self.set_theme(theme)
 
     def set_theme(self, theme):
@@ -1408,6 +2176,8 @@ class Main(W.QWidget):
         self._tray_icons = self._tray_icons_dark
         self._tray_key = None
         self._tray_title = None
+        self.replay_indicator = ReplayIndicator()
+        self.replay_indicator.positionChanged.connect(self._save_indicator_position)
         self._clip_busy = False
         self._clip_flash_until = 0.0
         self._last_record_state = rec.IDLE
@@ -1430,8 +2200,8 @@ class Main(W.QWidget):
         self._restart_timer.setSingleShot(True)
         self._restart_timer.timeout.connect(self._begin_engine_restart)
         self.setWindowTitle(f'ClipTool {updater.APP_VERSION}')
-        self.resize(760, 780)
-        self.setMinimumSize(620, 520)
+        self.resize(900, 780)
+        self.setMinimumSize(760, 520)
 
         root = W.QHBoxLayout(self)
         root.setContentsMargins(14, 14, 14, 14)
@@ -1526,7 +2296,12 @@ class Main(W.QWidget):
                 self.general_form(inner_layout)
             inner_layout.addStretch()
             scroll = W.QScrollArea()
+            scroll.setFrameShape(W.QFrame.Shape.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(C.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             scroll.setWidgetResizable(True)
+            scroll.viewport().setAutoFillBackground(False)
+            scroll.setViewportMargins(0, 0, 0, 0)
+            scroll.setVerticalScrollBarPolicy(C.Qt.ScrollBarPolicy.ScrollBarAsNeeded)
             scroll.setWidget(inner)
             page_layout.addWidget(scroll)
             self.nav_stack.addWidget(page)
@@ -1538,9 +2313,10 @@ class Main(W.QWidget):
         content_layout.addWidget(self.nav_stack, 1)
         self.select_page(0)
 
-        self.status = W.QLabel('Запуск…')
+        self.status = W.QLabel('Запуск…', self)
         self.status.setWordWrap(True)
-        content_layout.addWidget(self.status)
+        # Status remains internal for diagnostics/toasts; the old bottom status line is intentionally not shown.
+        self.status.hide()
 
         self.tray = W.QSystemTrayIcon(self._tray_icons['off'], self)
         self.tray.activated.connect(self.tray_action)
@@ -1581,24 +2357,37 @@ class Main(W.QWidget):
             button.setProperty('navActive', i == index)
             button.style().unpolish(button)
             button.style().polish(button)
+    def _form_label(self, text, width=148):
+        label = W.QLabel(str(text))
+        label.setFixedWidth(width)
+        label.setMinimumWidth(width)
+        label.setMaximumWidth(width)
+        label.setSizePolicy(W.QSizePolicy.Policy.Fixed, W.QSizePolicy.Policy.Preferred)
+        label.setAlignment(C.Qt.AlignmentFlag.AlignLeft | C.Qt.AlignmentFlag.AlignVCenter)
+        return label
+
+    def _add_form_row(self, form, text, field, width=148):
+        form.addRow(self._form_label(text, width), field)
 
     def group(self, layout, title):
         box = W.QGroupBox(title)
-        f = W.QFormLayout(box)
-        f.setHorizontalSpacing(20)
-        f.setVerticalSpacing(12)
-        f.setFieldGrowthPolicy(W.QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        f = AlignedFormLayout(box, label_width=148)
+        f.setHorizontalSpacing(14)
+        f.setVerticalSpacing(14)
+        f.setContentsMargins(16, 18, 16, 16)
         layout.addWidget(box)
         return f
 
     def choice(self, form, label, key, items):
         c = DetailCombo()
+        c.setMinimumWidth(0)
+        c.setSizePolicy(W.QSizePolicy.Policy.Expanding, W.QSizePolicy.Policy.Fixed)
         for text, val in items:
             c.addItem(str(text), val)
         ix = c.findData(self.cfg.get(key))
         c.setCurrentIndex(max(0, ix))
         c.currentIndexChanged.connect(lambda _: self.change({key: c.currentData()}))
-        form.addRow(label, c)
+        self._add_form_row(form, label, c, 148)
         self.fields[key] = c
         return c
 
@@ -1623,6 +2412,8 @@ class Main(W.QWidget):
     def number(self, form, label, key, lo, hi, step=1):
         if key.removeprefix('rec_') in VIDEO_OPTIONS:
             c = NumberChoice(key, self.cfg.get(key, lo), lo, hi)
+            c.setMinimumWidth(0)
+            c.setSizePolicy(W.QSizePolicy.Policy.Expanding, W.QSizePolicy.Policy.Fixed)
             c.committed.connect(lambda x: self.change({key: x}))
         else:
             c = W.QSpinBox()
@@ -1631,17 +2422,36 @@ class Main(W.QWidget):
             c.setValue(int(self.cfg.get(key, lo)))
             c.setKeyboardTracking(False)
             c.valueChanged.connect(lambda x: self.change({key: x}))
-        form.addRow(label, c)
+        self._add_form_row(form, label, c, 148)
         self.fields[key] = c
         return c
 
+    def _check_row(self, form, title, key, tooltip=None):
+        row_widget = W.QWidget()
+        row_widget.setObjectName('settingCheckRow')
+        row = W.QHBoxLayout(row_widget)
+        row.setContentsMargins(0, 2, 0, 2)
+        row.setSpacing(7)
+        text = W.QLabel(title)
+        row.addWidget(text)
+        if tooltip:
+            row.addWidget(InfoButton(tooltip, row_widget))
+        row.addStretch(1)
+        check = W.QCheckBox()
+        check.setObjectName('settingSwitch')
+        check.setChecked(bool(self.cfg.get(key)))
+        check.setSizePolicy(W.QSizePolicy.Policy.Fixed, W.QSizePolicy.Policy.Fixed)
+        check.toggled.connect(lambda value: self.change({key: value}))
+        row.addWidget(check, 0, C.Qt.AlignmentFlag.AlignRight | C.Qt.AlignmentFlag.AlignVCenter)
+        form.addRow(row_widget)
+        self.fields[key] = check
+        return check
+
     def check(self, form, label, key):
-        c = W.QCheckBox()
-        c.setChecked(bool(self.cfg.get(key)))
-        c.toggled.connect(lambda x: self.change({key: x}))
-        form.addRow(label, c)
-        self.fields[key] = c
-        return c
+        return self._check_row(form, label, key)
+
+    def check_with_info(self, form, title, key, tooltip):
+        return self._check_row(form, title, key, tooltip)
 
     def slider_row(self, layout, label, key, lo, hi):
         box = W.QWidget()
@@ -1674,7 +2484,7 @@ class Main(W.QWidget):
         profile = DetailCombo()
         profile.addItem('Свои настройки')
         profile.addItems(list(presets))
-        form.addRow('Профиль', profile)
+        self._add_form_row(form, 'Профиль', profile, 148)
         self.fields[p + 'preset_combo'] = profile
 
         def apply_preset(name):
@@ -1688,23 +2498,35 @@ class Main(W.QWidget):
         self.number(form, 'Битрейт (кбит/с)', p + 'bitrate_kbps', 500, 80000 if record else 50000, 500)
 
         capture = self.group(layout, 'Захват')
-        self.choice(capture, 'Монитор', p + 'monitor_mode', core.monitor_options())
+        monitor_picker = MonitorPicker(self.cfg.get(p + 'monitor_mode') or self.cfg.get('monitor_mode', '0'))
+        monitor_picker.selectionChanged.connect(lambda value, k=p + 'monitor_mode': self.change({k: value}))
+        self._add_form_row(capture, 'Мониторы', monitor_picker, 148)
+        self.fields[p + 'monitor_mode'] = monitor_picker
         self.popup_choice(capture)
         if not record:
             self.number(capture, 'Длина клипа (сек)', 'clip_seconds', 5, 1800, 5)
         else:
             row = W.QHBoxLayout()
+            row.setContentsMargins(0, 4, 0, 0)
+            row.setSpacing(10)
             layout.addLayout(row)
             self.record_buttons = {
                 'start': W.QPushButton('Начать'),
-                'pause': W.QPushButton('Пауза / продолжить'),
+                'pause': W.QPushButton('Пауза'),
                 'stop': W.QPushButton('Стоп'),
             }
+            for key, button in self.record_buttons.items():
+                button.setMinimumWidth(0)
+                button.setMinimumHeight(40)
+                button.setSizePolicy(W.QSizePolicy.Policy.Expanding, W.QSizePolicy.Policy.Fixed)
+                button.setProperty('recordAction', key)
+                row.addWidget(button, 1)
+            self.record_buttons['start'].setToolTip('Начать запись экрана')
+            self.record_buttons['pause'].setToolTip('Приостановить или продолжить запись')
+            self.record_buttons['stop'].setToolTip('Остановить и сохранить запись')
             self.record_buttons['start'].clicked.connect(self.record_start)
             self.record_buttons['pause'].clicked.connect(self.record_pause)
             self.record_buttons['stop'].clicked.connect(self.record_stop)
-            for key in ('start', 'pause', 'stop'):
-                row.addWidget(self.record_buttons[key])
             self.update_record_buttons()
 
     def audio_form(self, layout):
@@ -1727,16 +2549,29 @@ class Main(W.QWidget):
         layout.addWidget(vol_box)
 
         sync = self.group(layout, 'Синхронизация')
-        offset = self.number(sync, 'Сдвиг звука, мс', 'audio_offset_ms', -2000, 2000, 10)
-        hint = W.QLabel('0 — без сдвига. Плюс — звук раньше, минус — позже. Меняйте только при рассинхронизации видео и звука.')
-        hint.setWordWrap(True)
-        hint.setProperty('themeRole', 'muted')
-        sync.addRow(hint)
-        self.fields['audio_offset_ms'].setToolTip(hint.text())
+        offset = W.QSpinBox()
+        offset.setRange(-2000, 2000)
+        offset.setSingleStep(10)
+        offset.setValue(int(self.cfg.get('audio_offset_ms', 0)))
+        offset.setKeyboardTracking(False)
+        offset.valueChanged.connect(lambda n: self.change({'audio_offset_ms': n}))
+        self.fields['audio_offset_ms'] = offset
+        offset_label_widget = W.QWidget()
+        offset_label = W.QHBoxLayout(offset_label_widget)
+        offset_label.setContentsMargins(0, 0, 0, 0)
+        offset_label.setSpacing(7)
+        offset_label.addWidget(W.QLabel('Сдвиг звука, мс'))
+        info = InfoButton(
+            '0 — без сдвига. Положительное значение — звук раньше, отрицательное — позже. '
+            'Меняйте только при рассинхронизации видео и звука.', offset_label_widget)
+        offset_label.addWidget(info)
+        offset_label.addStretch()
+        sync.addRow(offset_label_widget, offset)
         extra = self.group(layout, 'Уведомления')
         self.choice(extra, 'При сохранении', 'save_notify', [('Окошко и звук', 'both'), ('Окошко', 'popup'), ('Звук', 'sound'), ('Ничего', 'none')])
         self.check(extra, 'Не записывать сигнал в клипы', 'save_sound_mute_in_clips')
         row = W.QHBoxLayout()
+        row.setSpacing(8)
         extra.addRow(row)
         for text, fn, accent in [('Выбрать звук', self.choose_sound, False), ('Стандартный', self.reset_sound, False), ('Проверить', self.test_sound, True)]:
             b = W.QPushButton(text)
@@ -1757,11 +2592,13 @@ class Main(W.QWidget):
             button.clicked.connect(lambda checked=False, value=key: self.set_theme(value))
             theme_row.addWidget(button, 1)
             self.theme_buttons[key] = button
-        appearance.addRow('Тема оформления', theme_row)
+        self._add_form_row(appearance, 'Тема оформления', theme_row, 148)
 
         f = self.group(layout, 'Папки')
         for key, label in [('save_dir', 'Клипы'), ('rec_dir', 'Записи')]:
             row = W.QHBoxLayout()
+            row.setSpacing(8)
+            row.setContentsMargins(0, 0, 0, 0)
             e = W.QLineEdit(self.cfg.get(key, ''))
             e.editingFinished.connect(lambda k=key, w=e: self.change({k: w.text().strip()}))
             self.fields[key] = e
@@ -1772,23 +2609,67 @@ class Main(W.QWidget):
             b = W.QPushButton('Открыть')
             b.clicked.connect(lambda _, k=key: self.open_folder(k))
             row.addWidget(b)
-            f.addRow(label, row)
+            self._add_form_row(f, label, row, 148)
         f = self.group(layout, 'Поведение')
-        self.check(f, 'Клипы встык', 'continue_from_last_clip')
+        self.check_with_info(f, 'Клипы встык', 'continue_from_last_clip',
+                             'Следующий сохранённый клип начинается с конца предыдущего. Повторяющийся участок между клипами не дублируется.')
         self.check(f, 'Показывать курсор', 'draw_mouse')
-        self.check(f, 'Низкий приоритет FFmpeg', 'ffmpeg_low_priority')
+        self.check_with_info(f, 'Низкий приоритет FFmpeg', 'ffmpeg_low_priority',
+                             'Снижает приоритет FFmpeg, чтобы он меньше мешал игре. Обработка и сохранение видео могут занимать больше времени.')
         self.check(f, 'Автопроверка обновлений', 'auto_update_check')
+        self.check(f, 'Показывать индикатор мгновенного повтора', 'show_replay_indicator')
+        indicator_lock = self.check(f, 'Закрепить индикатор', 'indicator_locked')
+        indicator_lock.setToolTip('Закреплённый индикатор нельзя перетаскивать. Настройки его положения, монитора, цвета и размера временно блокируются.')
+        indicator_lock.toggled.connect(self._set_indicator_settings_enabled)
+
+        indicator_box = W.QGroupBox('Индикатор на экране')
+        indicator_box.setObjectName('indicatorSettingsBox')
+        self.indicator_settings_box = indicator_box
+        indicator_form = AlignedFormLayout(indicator_box, label_width=148)
+        corners = [('Слева сверху', 'top_left'), ('Справа сверху', 'top_right'),
+                   ('Слева снизу', 'bottom_left'), ('Справа снизу', 'bottom_right')]
+        corner_choice = self.choice(indicator_form, 'Положение', 'indicator_corner', corners + [('Пользовательское', 'custom')])
+        monitors = [(f'{name} · Экран {idx + 1}', str(idx)) for name, idx in core.get_monitors()]
+        monitor_choice = self.choice(indicator_form, 'Монитор', 'indicator_monitor', monitors)
+        color_choice = self.choice(indicator_form, 'Цвет', 'indicator_color', [('Белый', 'white'), ('Чёрный', 'black')])
+        size_row = W.QWidget()
+        size_layout = W.QHBoxLayout(size_row)
+        size_layout.setContentsMargins(0, 0, 0, 0)
+        size_layout.setSpacing(10)
+        size_slider = W.QSlider(C.Qt.Orientation.Horizontal)
+        size_slider.setRange(20, 64)
+        size_slider.setValue(int(self.cfg.get('indicator_size', 34)))
+        size_value = W.QLabel(f'{size_slider.value()} px')
+        size_value.setMinimumWidth(42)
+        size_slider.valueChanged.connect(lambda n: self._preview_indicator_size(n, size_value))
+        size_slider.sliderReleased.connect(self.persist)
+        size_layout.addWidget(size_slider, 1)
+        size_layout.addWidget(size_value)
+        self._add_form_row(indicator_form, 'Размер', size_row, 148)
+        self.fields['indicator_size'] = size_slider
+        self.indicator_setting_widgets = [corner_choice, monitor_choice, color_choice, size_row]
+        layout.addWidget(indicator_box)
+        self._set_indicator_settings_enabled(as_bool(self.cfg.get('indicator_locked', False)))
+
+        auto_row_widget = W.QWidget()
+        auto_row = W.QHBoxLayout(auto_row_widget)
+        auto_row.setContentsMargins(0, 2, 0, 2)
+        auto_row.addWidget(W.QLabel('Запускать вместе с Windows'))
+        auto_row.addStretch(1)
         auto = W.QCheckBox()
+        auto.setObjectName('settingSwitch')
         auto.setChecked(autostart_enabled())
         auto.toggled.connect(self.toggle_autostart)
-        f.addRow('Запускать вместе с Windows', auto)
+        auto_row.addWidget(auto, 0, C.Qt.AlignmentFlag.AlignRight | C.Qt.AlignmentFlag.AlignVCenter)
+        f.addRow(auto_row_widget)
         self.fields['autostart'] = auto
         version = W.QLabel(f'Версия программы: {updater.APP_VERSION}')
         version.setProperty('themeRole', 'muted')
         f.addRow(version)
         update_row = W.QHBoxLayout()
         b = W.QPushButton('Проверить обновления')
-        b.clicked.connect(self.update_check)
+        self.update_button = b
+        b.clicked.connect(lambda: self.update_check())
         update_row.addWidget(b)
         self.update_result = W.QLabel('')
         self.update_result.setMinimumWidth(190)
@@ -1845,6 +2726,8 @@ class Main(W.QWidget):
             palette.setColor(G.QPalette.ColorRole.Mid, G.QColor('#3c324e'))
             palette.setColor(G.QPalette.ColorRole.Highlight, G.QColor('#8255e7'))
         app.setPalette(palette)
+        if hasattr(self, 'indicator_settings_box'):
+            self._set_indicator_settings_enabled(as_bool(self.cfg.get('indicator_locked', False)))
         # Qt widgets and the native Windows caption are separate surfaces.
         # Apply the DWM theme now and once more after the window is shown,
         # otherwise Windows may keep the previous caption color on first launch.
@@ -1964,6 +2847,8 @@ class Main(W.QWidget):
                 guard = C.QSignalBlocker(w)
                 if isinstance(w, (W.QSpinBox, NumberChoice)):
                     w.setValue(int(x))
+                elif isinstance(w, MonitorPicker):
+                    w.setValue(x)
                 elif isinstance(w, W.QComboBox):
                     idx = w.findData(x)
                     if idx >= 0:
@@ -2053,6 +2938,7 @@ class Main(W.QWidget):
         values = self.cfg if values is None else values
         failed = []
         callbacks = {'hotkey': self.save,
+                     'toggle_replay_hotkey': lambda: self.bus.event.emit('toggle_replay', None),
                      'rec_hotkey_start': lambda: self.bus.event.emit('start', None),
                      'rec_hotkey_stop': lambda: self.bus.event.emit('stop', None),
                      'rec_hotkey_pause': lambda: self.bus.event.emit('pause', None)}
@@ -2245,7 +3131,7 @@ class Main(W.QWidget):
             start.setEnabled(idle and not self._restart_running and not self._restart_timer.isActive())
             self._set_button_accent(start, idle)
         if pause:
-            pause.setText('Продолжить' if state == rec.PAUSED else 'Пауза / продолжить')
+            pause.setText('Продолжить' if state == rec.PAUSED else 'Пауза')
             pause.setEnabled(active and not finalizing)
             self._set_button_accent(pause, active and not finalizing)
         if stop:
@@ -2278,6 +3164,36 @@ class Main(W.QWidget):
             self.recorder.toggle_pause()
         self.update_record_buttons()
 
+    def _set_indicator_settings_enabled(self, locked):
+        locked = as_bool(locked)
+        box = getattr(self, 'indicator_settings_box', None)
+        if box is not None:
+            # Keep the container enabled. Disable only the actual controls when locked.
+            # Re-polish every child as well as the group box: Qt can otherwise retain
+            # a descendant QSS state from the previous locked value.
+            box.setEnabled(True)
+            box.setProperty('locked', 'true' if locked else None)
+            controls = list(getattr(self, 'indicator_setting_widgets', []))
+            for widget in controls:
+                widget.setEnabled(not locked)
+            for widget in [box] + box.findChildren(W.QWidget):
+                widget.style().unpolish(widget)
+                widget.style().polish(widget)
+                widget.update()
+            box.update()
+        if hasattr(self, 'replay_indicator'):
+            self.replay_indicator.set_locked(locked)
+
+    def _preview_indicator_size(self, size, label):
+        size = int(size)
+        label.setText(f'{size} px')
+        self.cfg['indicator_size'] = size
+        self.replay_indicator.set_size(size, animate=True)
+
+    def _save_indicator_position(self, x, y, monitor):
+        self.change({'indicator_corner': 'custom', 'indicator_custom_x': int(x),
+                     'indicator_custom_y': int(y), 'indicator_monitor': str(monitor)})
+
     def refresh_tray(self):
         state = self.recorder.state
         secs = int(self.recorder.elapsed())
@@ -2308,6 +3224,14 @@ class Main(W.QWidget):
 
     def tick(self):
         self.refresh_tray()
+        capture_state = self.engine.capture_state()
+        replay_active = bool(self.cfg.get('replay_enabled', True)) and capture_state not in ('error', 'stopped')
+        # Overlay is intentionally independent from clip saves and full-screen recording.
+        # It reports only whether instant replay capture is enabled and healthy.
+        self.replay_indicator.set_state(
+            replay_active,
+            bool(self.cfg.get('show_replay_indicator', True)),
+            self.cfg)
         self.update_record_buttons()
         if self._restart_running or self._restart_timer.isActive():
             self.status.setText('Настройки сохранены · применяю…')
@@ -2320,7 +3244,9 @@ class Main(W.QWidget):
             self.status.setText('Мгновенный повтор: ' + st + ' · ' + self.engine.audio_status)
 
     def handle_event(self, k, v):
-        if k == 'start':
+        if k == 'toggle_replay':
+            self.change({'replay_enabled': not bool(self.cfg.get('replay_enabled', True))})
+        elif k == 'start':
             self.record_start()
         elif k == 'stop':
             self.record_stop()
@@ -2391,17 +3317,47 @@ class Main(W.QWidget):
             if self.library and self.library.isVisible():
                 self.library.load_files(self.library.folders.currentItem())
         elif k == 'update':
+            silent = getattr(self, '_update_silent', False)
             if not v:
-                # Show the up-to-date result inline beside the update button.
-                if hasattr(self, 'update_result'):
+                if hasattr(self, 'update_result') and not silent:
                     self.update_result.setStyleSheet('color:#9bdfb0; font-size:12px; padding:4px 8px;')
                     self.update_result.setText('✓ Установлена последняя версия')
+                elif hasattr(self, 'update_result'):
+                    self.update_result.setText('')
             else:
                 if hasattr(self, 'update_result'):
                     self.update_result.setStyleSheet('color:#c4b5fd; font-size:12px; padding:4px 8px;')
                     self.update_result.setText('Доступно обновление: ' + str(v.get('version', '')))
-                if W.QMessageBox.question(self, 'ClipTool', 'Открыть страницу версии ' + v['version'] + '?') == W.QMessageBox.StandardButton.Yes:
-                    G.QDesktopServices.openUrl(C.QUrl(v['page']))
+                if W.QMessageBox.question(self, 'ClipTool', 'Доступна версия ' + v['version'] + '. Скачать и установить сейчас?\nПрограмма закроется и откроется уже новой.') == W.QMessageBox.StandardButton.Yes:
+                    self.start_update(v)
+        elif k == 'update_failed':
+            self._update_busy = False
+            if hasattr(self, 'update_button'):
+                self.update_button.setEnabled(True)
+            if hasattr(self, 'update_result'):
+                self.update_result.setStyleSheet('color:#ff8a8a; font-size:12px; padding:4px 8px;')
+                if not getattr(self, '_update_silent', False) or getattr(self, '_update_downloading', False):
+                    self.update_result.setText('Ошибка: ' + str(v))
+                else:
+                    self.update_result.setText('')
+            self._update_downloading = False
+        elif k == 'update_progress':
+            if hasattr(self, 'update_result'):
+                self.update_result.setStyleSheet('color:#b9aecb; font-size:12px; padding:4px 8px;')
+                self.update_result.setText('Скачиваю… %d%%' % int(v * 100))
+        elif k == 'update_downloaded':
+            if hasattr(self, 'update_result'):
+                self.update_result.setStyleSheet('color:#9bdfb0; font-size:12px; padding:4px 8px;')
+                self.update_result.setText('Устанавливаю… ClipTool сейчас закроется и откроется новым.')
+            try:
+                updater.install(v)
+            except Exception as e:
+                self.bus.event.emit('update_failed', 'не удалось запустить установку: ' + str(e))
+                return
+            t = threading.Timer(6, lambda: os._exit(0))
+            t.daemon = True
+            t.start()
+            self.quit()
         elif k == 'engine_restart_done':
             self._restart_running = False
             if v:
@@ -2415,15 +3371,46 @@ class Main(W.QWidget):
         elif k == 'status':
             self.status.setText(v)
 
-    def update_check(self):
-        if hasattr(self, 'update_result'):
-            self.update_result.setStyleSheet('color:#b9aecb; font-size:12px; padding:4px 8px;')
-            self.update_result.setText('Проверяю обновления…')
+    def update_check(self, silent=False):
+        if getattr(self, '_update_busy', False):
+            return
+        self._update_busy = True
+        self._update_silent = silent
+        self._update_downloading = False
+        if not silent:
+            if hasattr(self, 'update_result'):
+                self.update_result.setStyleSheet('color:#b9aecb; font-size:12px; padding:4px 8px;')
+                self.update_result.setText('Проверяю обновления…')
         def work():
             try:
-                self.bus.event.emit('update', updater.check())
+                info = updater.check()
             except Exception as e:
-                self.bus.event.emit('error', str(e))
+                self.bus.event.emit('update_failed', str(e))
+                return
+            self._update_busy = False
+            self.bus.event.emit('update', info)
+        threading.Thread(target=work, daemon=True).start()
+
+    def start_update(self, info):
+        if self.recorder.state != rec.IDLE or self.recorder.finalizing or self._clip_busy:
+            if hasattr(self, 'update_result'):
+                self.update_result.setStyleSheet('color:#f5c16c; font-size:12px; padding:4px 8px;')
+                self.update_result.setText('Сначала завершите запись и сохранение клипа, потом обновляйте')
+            return
+        self._update_busy = True
+        self._update_downloading = True
+        if hasattr(self, 'update_button'):
+            self.update_button.setEnabled(False)
+        if hasattr(self, 'update_result'):
+            self.update_result.setStyleSheet('color:#b9aecb; font-size:12px; padding:4px 8px;')
+            self.update_result.setText('Скачиваю… 0%')
+        def work():
+            try:
+                path = updater.download(info, lambda frac: self.bus.event.emit('update_progress', frac))
+            except Exception as e:
+                self.bus.event.emit('update_failed', str(e))
+                return
+            self.bus.event.emit('update_downloaded', str(path))
         threading.Thread(target=work, daemon=True).start()
 
     def open_library(self):
@@ -2443,31 +3430,30 @@ class Main(W.QWidget):
 
     def _quick_profile_block(self, layout, prefix, is_record):
         presets = REC_PRESETS if is_record else PRESETS
-        box = W.QGroupBox('Запись' if is_record else 'Повтор')
-        form = W.QFormLayout(box)
-        form.setHorizontalSpacing(14)
+        box = W.QGroupBox()
+        box.setStyleSheet('QGroupBox {margin-top:0px;}')
+        form = AlignedFormLayout(box, label_width=104)
+        form.setContentsMargins(16, 16, 16, 14)
+        form.setHorizontalSpacing(16)
         form.setVerticalSpacing(10)
 
-        mon = DetailCombo()
-        for label, val in core.monitor_options():
-            mon.addItem(label, val)
-        mon.setCurrentIndex(max(0, mon.findData(self.cfg.get(prefix + 'monitor_mode'))))
-        mon.currentIndexChanged.connect(lambda _, w=mon, k=prefix + 'monitor_mode': self.change({k: w.currentData()}))
-        form.addRow('Монитор', mon)
+        mon = MonitorPicker(self.cfg.get(prefix + 'monitor_mode', '0'))
+        mon.selectionChanged.connect(lambda value, k=prefix + 'monitor_mode': self.change({k: value}))
+        self._add_form_row(form, 'Мониторы', mon, 92)
 
         profile = DetailCombo()
         profile.addItem('Свои настройки')
         profile.addItems(list(presets))
-        form.addRow('Качество', profile)
+        self._add_form_row(form, 'Качество', profile, 92)
 
         h = NumberChoice(prefix + 'height', self.cfg.get(prefix + 'height', 720), 240, 2160)
         fps = NumberChoice(prefix + 'fps', self.cfg.get(prefix + 'fps', 30), 10, 120 if is_record else 180)
         br = NumberChoice(prefix + 'bitrate_kbps', self.cfg.get(prefix + 'bitrate_kbps', 8000), 500, 80000 if is_record else 50000)
         for w, key in [(h, prefix + 'height'), (fps, prefix + 'fps'), (br, prefix + 'bitrate_kbps')]:
             w.committed.connect(lambda n, k=key: self.change({k: n}))
-        form.addRow('Разрешение', h)
-        form.addRow('FPS', fps)
-        form.addRow('Битрейт', br)
+        self._add_form_row(form, 'Разрешение', h, 92)
+        self._add_form_row(form, 'FPS', fps, 92)
+        self._add_form_row(form, 'Битрейт', br, 92)
 
         def on_profile(name):
             if name in presets:
@@ -2487,15 +3473,24 @@ class Main(W.QWidget):
         if not is_record:
             dur = NumberChoice('clip_seconds', self.cfg.get('clip_seconds', 15), 5, 1800)
             dur.committed.connect(lambda n: self.change({'clip_seconds': n}))
-            form.addRow('Длина, сек', dur)
+            self._add_form_row(form, 'Длина, сек', dur, 92)
         else:
             row = W.QHBoxLayout()
-            for text, fn, accent in [('Начать', self.record_start, True), ('Пауза', self.record_pause, False), ('Стоп', self.record_stop, False)]:
+            row.setContentsMargins(0, 4, 0, 0)
+            row.setSpacing(8)
+            for key, (text, fn, accent) in {
+                'start': ('Начать', self.record_start, True),
+                'pause': ('Пауза', self.record_pause, False),
+                'stop': ('Стоп', self.record_stop, False),
+            }.items():
                 b = W.QPushButton(text)
+                b.setProperty('recordAction', key)
+                b.setMinimumHeight(38)
+                b.setSizePolicy(W.QSizePolicy.Policy.Expanding, W.QSizePolicy.Policy.Fixed)
                 if accent:
                     b.setProperty('accent', True)
                 b.clicked.connect(fn)
-                row.addWidget(b)
+                row.addWidget(b, 1)
             form.addRow(row)
 
         current = (self.cfg.get(prefix + 'height'), self.cfg.get(prefix + 'fps'), self.cfg.get(prefix + 'bitrate_kbps'))
@@ -2608,6 +3603,8 @@ class Main(W.QWidget):
         self.clip_toast.hide()
         self.record_toast.hide()
         self.tray.hide()
+        self.replay_indicator.hide()
+        self.replay_indicator.close()
         W.QApplication.quit()
 
 
@@ -2686,6 +3683,8 @@ def main():
         pass
     if '--tray' not in sys.argv:
         w.show()
+    if cfg.get('auto_update_check', True):
+        C.QTimer.singleShot(8000, lambda: w.update_check(silent=True))
     app.exec()
 
 
