@@ -18,7 +18,7 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-APP_VERSION = "1.5"
+APP_VERSION = "1.8"
 REPO = "zarekdurka/ClipTool"
 ASSET_NAME = "ClipTool-Setup.exe"
 API_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
@@ -97,6 +97,21 @@ def download(info, progress=None, timeout=30):
     return target
 
 
+def needs_admin():
+    """True, если ClipTool установлен «для всех» и Windows спросит разрешение."""
+    if not getattr(sys, "frozen", False):
+        return False
+    try:
+        import winreg
+        key = (r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+               r"\{6F1C1E2B-6C62-4B9B-9B9A-D2C1A1C10007}_is1")
+        winreg.CloseKey(winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key, 0,
+                                       winreg.KEY_READ | winreg.KEY_WOW64_64KEY))
+        return True
+    except OSError:
+        return False
+
+
 def install(setup_path):
     """Запускает отдельный скрипт: он дождётся выхода ClipTool, поставит обновление
     в тихом режиме и откроет программу снова. После вызова программа должна закрыться."""
@@ -111,8 +126,20 @@ def install(setup_path):
         # установщик сам запускает новую версию; если установка не началась
         # (например, отказ в окне UAC), поднимаем прежнюю
         lines.append(f'if errorlevel 1 start "" "{esc(sys.executable)}"')
+    lines.append(f'del "{esc(setup_path)}"')  # скачанный установщик больше не нужен
     lines.append('del "%~f0"')
     bat = Path(tempfile.gettempdir()) / "ClipTool-update" / "apply_update.bat"
     bat.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
-    flags = 0x08000000 | 0x00000008 | 0x00000200  # без окна, отдельно от нас
-    subprocess.Popen(["cmd.exe", "/c", str(bat)], creationflags=flags, close_fds=True)
+    # ВАЖНО: DETACHED_PROCESS нельзя сочетать с CREATE_NO_WINDOW - он отменяет его,
+    # и cmd.exe открывает свою видимую консоль. Поэтому только CREATE_NO_WINDOW
+    # (скрытая консоль, переживает закрытие ClipTool) + скрытое окно в STARTUPINFO.
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 0  # SW_HIDE
+    subprocess.Popen(
+        ["cmd.exe", "/c", str(bat)],
+        creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
+        startupinfo=si,
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        close_fds=True,
+    )

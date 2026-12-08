@@ -1,33 +1,47 @@
-
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-title ClipTool 1.4 - Build
+title ClipTool 1.5 - Build
 
 echo ========================================
-echo          ClipTool 1.4 BUILD
+echo          ClipTool 1.5 BUILD
 echo ========================================
 echo.
 
-REM Поиск FFmpeg
-set "FF="
+REM FFmpeg essentials (small build), stored in .\ffmpeg
+set "FF=%CD%\ffmpeg\ffmpeg.exe"
+if exist "%FF%" goto :ff_check
 
-for /f "delims=" %%i in ('where ffmpeg.exe 2^>nul') do if not defined FF set "FF=%%i"
-for /f "delims=" %%i in ('where ffmpeg 2^>nul') do if not defined FF set "FF=%%i"
+echo Downloading FFmpeg essentials, about 115 MB, only once...
+set "FFURL=https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+set "FFZIP=%TEMP%\ffmpeg-essentials.zip"
+set "FFSHA="
+curl -L --fail -o "%FFZIP%" "%FFURL%"
+if errorlevel 1 goto :ff_fail
+for /f "delims=" %%h in ('curl -sL --fail "%FFURL%.sha256"') do set "FFSHA=%%h"
+if not defined FFSHA goto :ff_fail
+certutil -hashfile "%FFZIP%" SHA256 | findstr /i /c:"%FFSHA%" >nul
+if errorlevel 1 goto :ff_fail
+if not exist "ffmpeg" mkdir "ffmpeg"
+"%SystemRoot%\System32\tar.exe" -xf "%FFZIP%" -C "ffmpeg" --strip-components=2 "*/bin/ffmpeg.exe"
+if errorlevel 1 goto :ff_fail
+del /q "%FFZIP%"
+if not exist "%FF%" goto :ff_fail
 
-if not defined FF if exist "dist\ffmpeg.exe" set "FF=%CD%\dist\ffmpeg.exe"
-
-if not defined FF (
-    echo ERROR: FFmpeg was not found.
-    echo Install FFmpeg with ddagrab and add it to PATH.
-    goto :fail
+:ff_check
+"%FF%" -hide_banner -filters 2>nul | findstr /c:"ddagrab" >nul
+if errorlevel 1 goto :ff_fail
+for %%E in (h264_nvenc h264_amf h264_qsv libx264) do (
+    "%FF%" -hide_banner -encoders 2>nul | findstr /c:"%%E" >nul
+    if errorlevel 1 goto :ff_fail
 )
+goto :ff_ready
 
-if not exist "%FF%" (
-    echo ERROR: FFmpeg file does not exist.
-    goto :fail
-)
+:ff_fail
+echo ERROR: could not get a working FFmpeg essentials.
+goto :fail
 
+:ff_ready
 echo FFmpeg: %FF%
 echo.
 
@@ -73,7 +87,7 @@ if not exist "dist_installer" mkdir "dist_installer"
 
 REM Сборка НОВОГО Qt интерфейса
 echo.
-echo Building ClipTool 1.4 Qt...
+echo Building ClipTool 1.5 Qt...
 
 python -m PyInstaller ^
  --noconfirm ^
@@ -88,6 +102,7 @@ python -m PyInstaller ^
  --hidden-import PySide6.QtMultimediaWidgets ^
  --add-binary "%FF%;." ^
  --add-data "applepay.mp3;." ^
+ --add-data "fonts;fonts" ^
  ClipTool_Qt.pyw
 
 if errorlevel 1 goto :fail
@@ -96,6 +111,10 @@ if not exist "dist\ClipTool\ClipTool.exe" (
     echo ERROR: ClipTool.exe was not created.
     goto :fail
 )
+
+REM Remove Qt files the app does not use (smaller installer)
+if exist "dist\ClipTool\PySide6\opengl32sw.dll" del /q "dist\ClipTool\PySide6\opengl32sw.dll"
+if exist "dist\ClipTool\PySide6\translations" rmdir /s /q "dist\ClipTool\PySide6\translations"
 
 REM Копируем иконку рядом с exe
 copy /y "cliptool.ico" "dist\ClipTool\cliptool.ico" >nul
@@ -138,7 +157,7 @@ if exist "dist_installer\ClipTool-Setup.exe" (
 
 REM Сборка установщика
 echo.
-echo [5/5] Building ClipTool 1.4 installer...
+echo [5/5] Building ClipTool 1.5 installer...
 
 set "TRIES=0"
 
@@ -176,7 +195,7 @@ echo Installer:
 echo dist_installer\ClipTool-Setup.exe
 echo.
 echo FFmpeg is bundled.
-echo Version: 1.4
+echo Version: 1.5
 echo.
 pause
 exit /b 0

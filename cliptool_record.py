@@ -271,7 +271,7 @@ class FullRecorder:
     def _mux_part(self, part, out, start, end, spools, session, audio):
         """Один кусок видео + звук за его время -> mp4 (видео не перекодируется)."""
         if spools and audio is not None:
-            off = float(self.cfg.get("audio_offset_ms", 0)) / 1000.0
+            off = -float(self.cfg.get("audio_offset_ms", 0)) / 1000.0
             tracks = []
             try:
                 for name, wav in audio.dump_wavs_from_spool(
@@ -309,8 +309,8 @@ class FullRecorder:
                 shutil.move(str(muxed[0]), str(out))
             else:
                 lst = session / "list.txt"
-                lst.write_text("".join(f"file '{m.as_posix()}'\n" for m in muxed),
-                               encoding="utf-8")
+                lst.write_text("".join("file '{}'\n".format(m.as_posix().replace("'", "'\\''"))
+                                       for m in muxed), encoding="utf-8")
                 subprocess.run([self.ffmpeg, "-y", "-f", "concat", "-safe", "0",
                                 "-i", str(lst), "-c", "copy", "-movflags", "+faststart",
                                 str(out)],
