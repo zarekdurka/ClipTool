@@ -10,6 +10,7 @@ import threading
 import time
 
 import cliptool as core
+import hotkeys
 from audio_buffer import AudioBuffer
 
 # при изменении этих настроек перезапускается звук (и видео повтора вместе с ним)
@@ -64,7 +65,10 @@ class Hotkey:
     _ids = itertools.count(1)
 
     def __init__(self, text, callback):
-        self.mods, self.vk = core.parse_hotkey(text)  # ValueError, если строка непонятная
+        self.keys = hotkeys.parse_keys(text)  # ValueError, если строка непонятная
+        if not self.keys or hotkeys.check_keys(self.keys):
+            raise ValueError(f"нельзя назначить: {text}")
+        self.native = hotkeys.native_hotkey(self.keys)
         self.callback = callback
         self.id = next(Hotkey._ids)
         self.ok = False
@@ -76,7 +80,10 @@ class Hotkey:
 
     def run(self):
         user32 = core.user32
-        self.ok = bool(user32.RegisterHotKey(None, self.id, self.mods | 0x4000, self.vk))
+        if self.native is None:
+            return self.poll(user32)
+        mods, vk = self.native
+        self.ok = bool(user32.RegisterHotKey(None, self.id, mods | 0x4000, vk))
         self.ready.set()
         if not self.ok:
             return
@@ -84,13 +91,29 @@ class Hotkey:
         while not self.quit.is_set():
             while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
                 if msg.message == 0x0312:  # WM_HOTKEY
-                    mask_menu_key()
-                    try:
-                        self.callback()
-                    except Exception as e:
-                        print(f"[!] ошибка в обработчике горячей клавиши: {e}")
+                    self.fire()
             time.sleep(0.03)
         user32.UnregisterHotKey(None, self.id)
+
+    def poll(self, user32):
+        """Любые 1-3 клавиши: смотрим, зажаты ли они. Нажатия при этом не перехватываются,
+        игра и другие программы получают их как обычно."""
+        self.ok = True
+        self.ready.set()
+        was_down = True  # уже зажатые в момент назначения не считаются
+        while not self.quit.is_set():
+            down = all(user32.GetAsyncKeyState(vk) & 0x8000 for vk in self.keys)
+            if down and not was_down:
+                self.fire()
+            was_down = down
+            time.sleep(0.015)
+
+    def fire(self):
+        mask_menu_key()
+        try:
+            self.callback()
+        except Exception as e:
+            print(f"[!] ошибка в обработчике горячей клавиши: {e}")
 
     def stop(self):
         self.quit.set()

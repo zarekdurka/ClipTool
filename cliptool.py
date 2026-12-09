@@ -22,6 +22,8 @@ import threading
 import time
 from collections import deque
 from datetime import datetime
+from functools import lru_cache
+from itertools import chain
 from pathlib import Path
 
 import hotkeys
@@ -46,7 +48,9 @@ SEG_SECONDS = 1
 SEG_LIST = BUF / "segments.csv"
 # если ffmpeg жив, но столько секунд не закрывает ни одного сегмента - он завис, перезапускаем
 SEGMENT_STALL_SECONDS = 8
-END_CUT = 0.55  # было 1.55, срезало слишком много с конца - уменьшено на 1 секунду
+CAPTURE_STARTUP_SECONDS = 18
+SEGMENT_LIST_GRACE_SECONDS = 3
+MAX_CLIP_POST_ROLL_MS = 5000
 
 # Кодировщики видео по порядку предпочтения: сначала аппаратные (быстрее, не грузят
 # процессор), в конце программный libx264, который работает вообще на любом ПК.
@@ -59,12 +63,15 @@ ENCODER_CANDIDATES = [
     ("libx264", ["-preset", "veryfast", "-tune", "zerolatency"]),  # CPU, запасной вариант
 ]
 
-# Кодировщики, которым можно отдавать кадр прямо из видеопамяти (без скачивания на процессор).
-# NVENC и AMF принимают такие кадры, а libx264 и QSV - нет (у них нужен hwdownload).
+# Кодировщики, принимающие D3D11-кадры напрямую, без преобразования в другой GPU-формат.
 GPU_FRAME_ENCODERS = ("h264_nvenc", "h264_amf")
+CAPTURE_FFMPEG_DIR = "ffmpeg-gpu"
+MULTI_GPU_FFMPEG_DIR = "ffmpeg-multi-gpu"
+CAPTURE_FILTER_ROW = re.compile(r"^\s*[TSC.]{2,3}\s+(\w+)\s+[AVN|]+->[AVN|]+(?:\s|$)", re.M)
 
 DEFAULTS = {
     "clip_seconds": 30,
+    "clip_post_roll_ms": 0,
     "height": 1080,
     "fps": 60,
     "bitrate_kbps": 15000,
@@ -335,6 +342,20 @@ def usable_encoders(ffmpeg):
     return usable or list(ENCODER_CANDIDATES)
 
 
+def capture_encoder_index(encoders, saved):
+    # A previous software fallback should not permanently hide NVENC after
+    # installation of a newer driver or capture binary.
+    if saved == "libx264" and os.name == "nt":
+        try:
+            dll = "nvEncodeAPI64.dll" if ctypes.sizeof(ctypes.c_void_p) == 8 else "nvEncodeAPI.dll"
+            ctypes.WinDLL(dll, winmode=0x00000800)  # search only System32
+        except OSError:
+            pass
+        else:
+            saved = "h264_nvenc" if any(name == "h264_nvenc" for name, _ in encoders) else saved
+    return next((i for i, (name, _) in enumerate(encoders) if name == saved), 0)
+
+
 def write_config(data):
     """Пишет config.json так, чтобы он не мог остаться обрезанным (сбой питания, вылет):
     сначала во временный файл, потом подмена. Если подмена не вышла (файл на секунду занят
@@ -442,7 +463,7 @@ def kill_old_rec_ffmpeg():
         return
     script = ("Get-CimInstance Win32_Process -Filter \"Name='ffmpeg.exe'\" | "
               "Where-Object { $_.CommandLine -like '*ClipTool_rec*' -and "
-              "$_.CommandLine -like '*ddagrab*' } | "
+              "($_.CommandLine -like '*ddagrab*' -or $_.CommandLine -like '*gfxcapture*') } | "
               "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }")
     try:
         subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
@@ -513,6 +534,15 @@ def load_config():
     return cfg
 
 
+def clip_end_at(cfg, pressed_at):
+    """Момент конца клипа по часам, которые использует буфер."""
+    try:
+        delay_ms = int(cfg.get("clip_post_roll_ms", 0))
+    except (TypeError, ValueError, OverflowError):
+        delay_ms = 0
+    return pressed_at + max(0, min(delay_ms, MAX_CLIP_POST_ROLL_MS)) / 1000
+
+
 def safe_name(name):
     return re.sub(r'[<>:"/\\|?*]', "_", name).strip() or "noname"
 
@@ -552,67 +582,101 @@ def seg_index(path):
     return int(path.stem.split("_")[1])
 
 
+def _multi_layout(selected, rects, height):
+    # Keep each display's aspect ratio and relative desktop arrangement.
+    valid_rects = [rects.get(i) for i in selected]
+    if all(valid_rects):
+        max_h = max(r[3] for r in valid_rects)
+        scale_factor = height / max_h
+        sizes = []
+        for x, y, w, h in valid_rects:
+            sw = max(2, int(round(w * scale_factor / 2)) * 2)
+            sh = max(2, int(round(h * scale_factor / 2)) * 2)
+            sizes.append((sw, sh))
+        min_x = min(r[0] for r in valid_rects)
+        min_y = min(r[1] for r in valid_rects)
+        positions = []
+        for r in valid_rects:
+            positions.append((int(round((r[0] - min_x) * scale_factor / 2)) * 2,
+                              int(round((r[1] - min_y) * scale_factor / 2)) * 2))
+    else:
+        sizes = [(0, height) for _ in selected]
+        positions = None  # Use FFmpeg's dynamic output-width expressions.
+
+    return sizes, positions
+
+
+def _multi_capture_inputs(selected, rects, fps, height, draw_mouse, *, low_memory=False):
+    sizes, positions = _multi_layout(selected, rects, height)
+    inputs = []
+    filters = []
+    layout_parts = []
+    for n, idx in enumerate(selected):
+        grab = (f"ddagrab=output_idx={idx}:framerate={fps}:draw_mouse={draw_mouse},"
+                "hwdownload,format=bgra")
+        sw, sh = sizes[n]
+        scale = f"scale={sw}:{sh}" if sw > 0 else f"scale=-2:{height}"
+        if low_memory:
+            # Convert inside the input graph, before FFmpeg queues the raw frames.
+            # A queued YUV420 frame is 1.5 bytes/pixel versus 4 for BGRA.
+            grab += f",{scale},format=yuv420p"
+        else:
+            filters.append(f"[{n}:v]{scale},format=yuv420p[v{n}]")
+        inputs.extend(["-thread_queue_size", "4", "-f", "lavfi", "-i", grab])
+        if positions is not None:
+            layout_parts.append(f"{positions[n][0]}_{positions[n][1]}")
+        elif n == 0:
+            layout_parts.append("0_0")
+        else:
+            layout_parts.append("+".join(f"w{i}" for i in range(n)) + "_0")
+    labels = "".join(f"[{i}:v]" if low_memory else f"[v{i}]" for i in range(len(selected)))
+    layout = "|".join(layout_parts)
+    fill = "" if positions is not None and _is_contiguous_strip(sizes, positions) else ":fill=black"
+    filters.append(f"{labels}xstack=inputs={len(selected)}:layout={layout}{fill}[vout]")
+    if low_memory:
+        inputs.extend(["-filter_complex_threads", "2"])
+    inputs.extend(["-filter_complex", ";".join(filters), "-map", "[vout]"])
+    return inputs
+
+
+def _is_contiguous_strip(sizes, positions):
+    """Cover the output exactly with a horizontal or vertical strip."""
+    for axis in (0, 1):
+        across = 1 - axis
+        if any(pos[across] != 0 or size[across] != sizes[0][across]
+               for pos, size in zip(positions, sizes)):
+            continue
+        end = 0
+        for offset, length in sorted((pos[axis], size[axis])
+                                     for pos, size in zip(positions, sizes)):
+            if offset != end:
+                break
+            end += length
+        else:
+            return True
+    return False
+
+
 def build_capture_cmd(ffmpeg, c, enc_name, enc_args, output_args):
     """Build FFmpeg capture command for one or more selected displays."""
     mode = str(c.get("monitor_mode", "0"))
     selected = parse_monitor_selection(mode)
     draw_mouse = 1 if c.get("draw_mouse") else 0
     fps, height = int(c["fps"]), int(c["height"])
-    br = int(c["bitrate_kbps"])
 
     if len(selected) > 1:
-        rects = monitor_rects()
-        # Keep each display's aspect ratio and relative desktop arrangement.
-        valid_rects = [rects.get(i) for i in selected]
-        if all(valid_rects):
-            max_h = max(r[3] for r in valid_rects)
-            scale_factor = height / max_h
-            sizes = []
-            for x, y, w, h in valid_rects:
-                sw = max(2, int(round(w * scale_factor / 2)) * 2)
-                sh = max(2, int(round(h * scale_factor / 2)) * 2)
-                sizes.append((sw, sh))
-            min_x = min(r[0] for r in valid_rects)
-            min_y = min(r[1] for r in valid_rects)
-            positions = []
-            for r in valid_rects:
-                positions.append((int(round((r[0] - min_x) * scale_factor / 2)) * 2,
-                                  int(round((r[1] - min_y) * scale_factor / 2)) * 2))
-        else:
-            sizes = [(0, height) for _ in selected]
-            positions = None  # Use FFmpeg's dynamic output-width expressions.
-
-        inputs = []
-        filters = []
-        layout_parts = []
-        for n, idx in enumerate(selected):
-            grab = (f"ddagrab=output_idx={idx}:framerate={fps}:draw_mouse={draw_mouse},"
-                    f"hwdownload,format=bgra")
-            if sizes[n][0] > 0:
-                scale = f"scale={sizes[n][0]}:{sizes[n][1]}"
-            else:
-                scale = f"scale=-2:{height}"
-            filters.append(f"[{n}:v]{scale},format=yuv420p[v{n}]")
-            inputs.extend(["-f", "lavfi", "-i", grab])
-            if positions is not None:
-                layout_parts.append(f"{positions[n][0]}_{positions[n][1]}")
-            elif n == 0:
-                layout_parts.append("0_0")
-            else:
-                layout_parts.append("+".join(f"w{i}" for i in range(n)) + "_0")
-        labels = "".join(f"[v{i}]" for i in range(len(selected)))
-        layout = "|".join(layout_parts)
-        filters.append(f"{labels}xstack=inputs={len(selected)}:layout={layout}:fill=black[vout]")
-        inputs.extend(["-filter_complex", ";".join(filters), "-map", "[vout]"])
+        inputs = _multi_capture_inputs(selected, monitor_rects(), fps, height, draw_mouse)
     else:
         output_idx = selected[0]
         grab = f"ddagrab=output_idx={output_idx}:framerate={fps}:draw_mouse={draw_mouse}"
         # Кадр прямо из видеопамяти (быстро, без нагрузки на процессор) годится, пока монитор
         # не больше нужной высоты. Если монитор больше (1440p, 4K), кадр масштабируется,
         # иначе настройка «высота» не работала бы. Размер неизвестен - ведём себя как раньше.
-        native_h = (monitor_rects().get(output_idx) or (0, 0, 0, 0))[3]
-        too_big = native_h > height
-        if height >= 1080 and enc_name in GPU_FRAME_ENCODERS and not too_big:
+        native = monitor_rects().get(output_idx)
+        native_h = native[3] if native else 0
+        direct_failed = any(_direct_capture_key(binary, enc_name, output_idx, native, height, fps, draw_mouse)
+                            in _failed_gpu_paths for binary in _capture_binaries(ffmpeg))
+        if height >= 1080 and enc_name in GPU_FRAME_ENCODERS and native_h <= height and not direct_failed:
             vf = grab
         elif height >= 1080:
             vf = (f"{grab},hwdownload,format=bgra,"
@@ -621,10 +685,224 @@ def build_capture_cmd(ffmpeg, c, enc_name, enc_args, output_args):
             vf = f"{grab},hwdownload,format=bgra,scale=-2:{height},format=nv12"
         inputs = ["-f", "lavfi", "-i", vf]
 
+    return _capture_command(ffmpeg, c, enc_name, enc_args, inputs, output_args)
+
+
+def _capture_command(ffmpeg, c, enc_name, enc_args, inputs, output_args):
+    br = int(c["bitrate_kbps"])
     return [ffmpeg, "-hide_banner", "-loglevel", "warning", "-y", *inputs,
             "-c:v", enc_name, *enc_args,
             "-b:v", f"{br}k", "-maxrate", f"{br}k", "-bufsize", f"{br * 2}k",
-            "-g", str(fps), "-bf", "0", *output_args]
+            "-g", str(int(c["fps"])), "-bf", "0", *output_args]
+
+
+@lru_cache(maxsize=8)
+def _capture_filters(ffmpeg):
+    try:
+        result = subprocess.run([ffmpeg, "-hide_banner", "-filters"],
+                                capture_output=True, text=True, errors="replace",
+                                timeout=3, creationflags=0x08000000)
+        if result.returncode == 0:
+            return set(CAPTURE_FILTER_ROW.findall(result.stdout))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return set()
+
+
+@lru_cache(maxsize=8)
+def _wgc_supports_dup_frames(ffmpeg):
+    try:
+        result = subprocess.run([ffmpeg, "-hide_banner", "-h", "filter=gfxcapture"],
+                                capture_output=True, text=True, errors="replace",
+                                timeout=3, creationflags=0x08000000)
+        return bool(re.search(r"^\s*dup_frames\s+<", result.stdout, re.M))
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+# Remember driver/filter failures for the life of this process, across replay and recording.
+_failed_gpu_paths = set()
+
+
+def _capture_binaries(ffmpeg):
+    bundled = BASE / CAPTURE_FFMPEG_DIR / "ffmpeg.exe"
+    if bundled.is_file() and str(bundled) != str(ffmpeg):
+        return ffmpeg, str(bundled)
+    return (ffmpeg,)
+
+
+def _direct_capture_key(binary, enc_name, idx, native, height, fps, draw):
+    return str(binary), enc_name, idx, native, height, fps, draw, "DXGI/D3D11 direct"
+
+
+def _monitor_handle(rect):
+    """Match the selected physical monitor without assuming WGC and DXGI share indices."""
+    x, y, width, height = rect
+    try:
+        monitor_from_point = user32.MonitorFromPoint
+        monitor_from_point.argtypes = [wt.POINT, wt.DWORD]
+        monitor_from_point.restype = wt.HMONITOR
+        monitor = monitor_from_point(wt.POINT(x + width // 2, y + height // 2), 0)
+        if not monitor:
+            return None
+
+        class MonitorInfo(ctypes.Structure):
+            _fields_ = [("size", wt.DWORD), ("monitor", wt.RECT),
+                        ("work", wt.RECT), ("flags", wt.DWORD)]
+
+        info = MonitorInfo()
+        info.size = ctypes.sizeof(info)
+        get_monitor_info = user32.GetMonitorInfoW
+        get_monitor_info.argtypes = [wt.HMONITOR, ctypes.POINTER(MonitorInfo)]
+        get_monitor_info.restype = wt.BOOL
+        if get_monitor_info(monitor, ctypes.byref(info)):
+            actual = info.monitor
+            if (actual.left, actual.top, actual.right, actual.bottom) == (x, y, x + width, y + height):
+                return monitor
+    except (AttributeError, OSError):
+        pass
+    return None
+
+
+def _multi_gpu_inputs(selected, sizes, positions, fps, draw):
+    # The GPU compositor copies full-size tiles and cannot rescale them.
+    if len(selected) != 2 or positions is None:
+        return None
+    (x0, y0), (x1, y1) = positions
+    (w0, h0), (w1, h1) = sizes
+    if x0 < x1 + w1 and x1 < x0 + w0 and y0 < y1 + h1 and y1 < y0 + h0:
+        return None
+    if max(x0 + w0, x1 + w1, y0 + h0, y1 + h1) > 16384:
+        return None
+    sources = [f"ddagrab=output_idx={idx}:framerate={fps}:draw_mouse={draw}:output_fmt=bgra[m{i}]"
+               for i, idx in enumerate(selected)]
+    composite = f"[m0][m1]cliptool_d3d11_stack=x0={x0}:y0={y0}:x1={x1}:y1={y1}[vout]"
+    return ["-init_hw_device", "d3d11va=cliptool_multi", "-filter_hw_device", "cliptool_multi",
+            "-filter_complex", ";".join([*sources, composite]), "-map", "[vout]"]
+
+
+def _build_multi_capture_cmd(ffmpeg, cfg, enc_name, enc_args, output, selected):
+    rects = monitor_rects()
+    geometry = tuple(rects.get(idx) for idx in selected)
+    height, fps = int(cfg["height"]), int(cfg["fps"])
+    draw = int(bool(cfg.get("draw_mouse")))
+    binary = BASE / MULTI_GPU_FFMPEG_DIR / "ffmpeg.exe"
+    sizes, positions = _multi_layout(selected, rects, height)
+    if (len(selected) == 2 and enc_name in GPU_FRAME_ENCODERS and binary.is_file()
+            and all(rect is not None and size == rect[2:]
+                    for size, rect in zip(sizes, geometry))):
+        # A screen with no recent desktop change can delay the initial probe.
+        # Retry once with the sources opened in the opposite order; keep tile positions.
+        for reverse in (False, True):
+            order = slice(None, None, -1 if reverse else 1)
+            route = "DXGI/D3D11 GPU stack" + (" (alternate startup order)" if reverse else "")
+            key = str(binary), enc_name, tuple(selected[order]), geometry[order], height, fps, draw, route
+            if key not in _failed_gpu_paths:
+                inputs = _multi_gpu_inputs(selected[order], sizes[order], positions[order], fps, draw)
+                if inputs is not None:
+                    return _capture_command(str(binary), cfg, enc_name, enc_args, inputs, output), key
+
+    route = "DXGI multi / YUV420 queues + CPU stack"
+    key = str(ffmpeg), enc_name, tuple(selected), geometry, height, fps, draw, route
+    if key in _failed_gpu_paths:
+        return None, None
+    inputs = _multi_capture_inputs(selected, rects, fps, height, draw, low_memory=True)
+    return _capture_command(ffmpeg, cfg, enc_name, enc_args, inputs, output), key
+
+
+def build_gpu_capture_cmd(ffmpeg, c, enc_name, enc_args, output_args):
+    """Select a GPU path and provide a key for trying the next route on failure."""
+    if os.environ.get("CLIPTOOL_GPU_CAPTURE") == "0":
+        return None, None
+    selected = parse_monitor_selection(str(c.get("monitor_mode", "0")))
+    if len(selected) > 1:
+        return _build_multi_capture_cmd(ffmpeg, c, enc_name, enc_args, output_args, selected)
+    if enc_name not in (*GPU_FRAME_ENCODERS, "h264_qsv"):
+        return None, None
+    idx = selected[0]
+    native = monitor_rects().get(idx)
+    if not native or min(native[2:]) < 2:
+        return None, None
+
+    height, fps = int(c["height"]), int(c["fps"])
+    draw = int(bool(c.get("draw_mouse")))
+    binaries = _capture_binaries(ffmpeg)
+    native_width, native_height = native[2:]
+    target_h = height if height < 1080 else min(height, native_height) // 2 * 2
+    target_w = max(2, 2 * ((native_width * target_h + native_height) // (2 * native_height)))
+    grab = f"ddagrab=output_idx={idx}:framerate={fps}:draw_mouse={draw}"
+
+    direct = enc_name in GPU_FRAME_ENCODERS and (target_w, target_h) == (native_width, native_height)
+    if direct:
+        compact = BASE / MULTI_GPU_FFMPEG_DIR / "ffmpeg.exe"
+        route = "DXGI/D3D11 direct (compact FFmpeg)"
+        key = (str(compact), enc_name, idx, native, height, fps, draw, route)
+        if compact.is_file() and key not in _failed_gpu_paths:
+            inputs = ["-init_hw_device", "d3d11va=cliptool_single", "-filter_hw_device", "cliptool_single",
+                      "-filter_complex", f"{grab}:output_fmt=bgra[vout]", "-map", "[vout]"]
+            return _capture_command(str(compact), c, enc_name, enc_args, inputs, output_args), key
+
+    filters = {binary: _capture_filters(binary) for binary in binaries}
+    candidates = []
+    if direct:
+        for binary in binaries:
+            key = _direct_capture_key(binary, enc_name, idx, native, height, fps, draw)
+            if "ddagrab" in filters[binary] and key not in _failed_gpu_paths:
+                inputs = ["-f", "lavfi", "-i", grab]
+                return _capture_command(binary, c, enc_name, enc_args, inputs, output_args), key
+    if enc_name == "h264_qsv":
+        graph = (f"{grab},hwmap=derive_device=qsv:mode=read+direct,format=qsv,"
+                 f"vpp_qsv=w={target_w}:h={target_h}:format=nv12")
+        candidates.append(("DXGI/QSV", {"ddagrab", "hwmap", "vpp_qsv"}, graph))
+    else:
+        if enc_name == "h264_nvenc" and any("gfxcapture" in f for f in filters.values()):
+            monitor = _monitor_handle(native)
+            if monitor:
+                # The WGC source scales with D3D11 and passes hardware RGB frames
+                # directly to NVENC. The fps filter normalizes capture timestamps.
+                wgc = (f"gfxcapture=hmonitor={monitor}:capture_cursor={draw}:display_border=0:"
+                       f"max_framerate={fps}:width={target_w}:height={target_h}:"
+                       "resize_mode=scale:scale_mode=bicubic")
+                candidates.append(("WGC/D3D11", {"gfxcapture", "fps"}, wgc))
+        scale = f"{grab},scale_d3d11=width={target_w}:height={target_h}:format=nv12"
+        candidates.append(("DXGI/D3D11 NV12", {"ddagrab", "scale_d3d11"}, scale))
+        if os.environ.get("CLIPTOOL_CAPTURE_BACKEND", "").lower() == "dxgi":
+            candidates.reverse()
+
+    for route, required, graph in candidates:
+        for binary in binaries:
+            if not required <= filters[binary]:
+                continue
+            key = (str(binary), enc_name, idx, native, height, fps, draw, route)
+            if key not in _failed_gpu_paths:
+                selected_graph = graph
+                if route == "WGC/D3D11":
+                    if _wgc_supports_dup_frames(binary):
+                        selected_graph += ":dup_frames=1"
+                    selected_graph += f",fps={fps}"
+                inputs = ["-filter_complex", f"{selected_graph}[vout]", "-map", "[vout]"]
+                return _capture_command(binary, c, enc_name, enc_args, inputs, output_args), key
+    return None, None
+
+
+def capture_log_line(cmd, gpu_path):
+    encoder = cmd[cmd.index("-c:v") + 1]
+    if gpu_path is not None:
+        route = gpu_path[-1]
+    elif any("hwdownload" in arg for arg in cmd):
+        route = "DXGI + CPU copy/scale"
+    else:
+        route = "DXGI/D3D11 direct"
+    graph = " ; ".join(arg for arg in cmd if arg.startswith(("ddagrab=", "gfxcapture=")))
+    return f"{route} | {encoder} | {cmd[0]} | {graph}"
+
+
+def disable_gpu_capture(key, log=print):
+    if key is not None:
+        # The same adapter/driver failure is unlikely to change with the FFmpeg binary.
+        # Mark the exact attempt so another route/build can still recover.
+        _failed_gpu_paths.add(key)
+        log(f"[~] {key[-1]} недоступен, пробую следующий тракт захвата")
 
 
 class Recorder:
@@ -639,21 +917,26 @@ class Recorder:
         self.started = 0.0
         self.quick_fails = 0
         self.encoders = usable_encoders(ffmpeg)
-        saved_encoder = cfg.get("video_encoder")
-        self.enc_i = next(
-            (i for i, (name, _) in enumerate(self.encoders) if name == saved_encoder), 0)
+        self.enc_i = capture_encoder_index(self.encoders, cfg.get("video_encoder"))
         self.encoder_confirmed = False  # ещё не проверили, что текущий кодировщик реально работает
         # --- готовые сегменты (из списка, который пишет сам ffmpeg) ---
         self.list_lock = threading.Lock()
         self.finished = {}            # номер сегмента -> (путь, начало, конец, mtime)
         self.list_pos = 0             # сколько байт списка уже прочитано
-        self.list_misses = 0          # сколько раз подряд список не удалось прочитать
+        self.segment_scan_at = 0.0
         self.legacy_list = False      # список недоступен: считаем готовыми все, кроме новейшего
         self.offsets = deque(maxlen=10)  # (время файла - конец сегмента): привязка видео к часам
-        self.progress_at = time.time()   # когда в последний раз закрылся сегмент
+        self.progress_at = time.monotonic()  # время последнего закрытого сегмента
         self.had_segments = False
         self.stalled = False
         self.launches = 0
+        self.gpu_path = None
+        self.prune_at = 0.0
+        self.latest_segment = -1
+        self.next_cleanup_segment = 0
+        self.cleanup_retry = set()
+        self.keep_segments = max(1, int(cfg["clip_seconds"] / SEG_SECONDS)) + 4
+        self.profile_buffer = os.environ.get("CLIPTOOL_PROFILE") == "1"
         self.pin_from = None          # сегменты с этого номера не удаляем: из них идёт склейка
         # starting - готовлю буфер, recording - пишется, restarting - восстановление,
         # error - рабочего способа записи нет, stopped - остановлено
@@ -661,8 +944,10 @@ class Recorder:
 
     def build_cmd(self):
         enc_name, enc_args = self.encoders[self.enc_i]
-        return build_capture_cmd(self.ffmpeg, self.cfg, enc_name, enc_args,
-                                 self.segment_output_args())
+        output = self.segment_output_args()
+        gpu_cmd, self.gpu_path = build_gpu_capture_cmd(
+            self.ffmpeg, self.cfg, enc_name, enc_args, output)
+        return gpu_cmd or build_capture_cmd(self.ffmpeg, self.cfg, enc_name, enc_args, output)
 
     @staticmethod
     def segment_output_args():
@@ -692,26 +977,52 @@ class Recorder:
                 self.finished.clear()
                 self.offsets.clear()
                 self.list_pos = 0
-                self.list_misses = 0
+                self.segment_scan_at = 0.0
                 self.legacy_list = False
+                self.latest_segment = -1
+                self.next_cleanup_segment = 0
+                self.cleanup_retry.clear()
             self.had_segments = False
             self.stalled = False
-            log = open(LOG_PATH, "w", encoding="utf-8", errors="replace")
-            self.proc = subprocess.Popen(
-                self.build_cmd(), stdin=subprocess.PIPE, stdout=log, stderr=log,
-                creationflags=capture_flags(self.cfg))  # без окна, приоритет ниже обычного
-            self.progress_at = time.time()
+            try:
+                bounded_log = self.launches > 1 and LOG_PATH.stat().st_size < 2_000_000
+            except OSError:
+                bounded_log = False
+            with open(LOG_PATH, "a" if bounded_log else "w", encoding="utf-8", errors="replace") as log:
+                while True:
+                    cmd = self.build_cmd()
+                    diagnostic = capture_log_line(cmd, self.gpu_path)
+                    log.write(f"\n--- {datetime.now():%H:%M:%S} {diagnostic} ---\n")
+                    log.flush()
+                    try:
+                        self.proc = subprocess.Popen(
+                            cmd, stdin=subprocess.PIPE, stdout=log, stderr=log,
+                            creationflags=capture_flags(self.cfg))
+                    except OSError as exc:
+                        if self.gpu_path is None:
+                            raise
+                        log.write(f"Не удалось запустить FFmpeg: {exc}\n")
+                        disable_gpu_capture(self.gpu_path)
+                    else:
+                        break
+            self.progress_at = time.monotonic()
 
     # ---- готовые сегменты ----
     def _register(self, idx, path, start, end, mtime):
+        if idx <= self.latest_segment:
+            return
+        self.latest_segment = idx
         self.finished[idx] = (path, start, end, mtime)
         self.offsets.append(mtime - end)
-        self.progress_at = time.time()
+        self.progress_at = time.monotonic()
         self.had_segments = True
         if self.capture_state in ("starting", "restarting"):
             self.capture_state = "recording"
-        for old in [i for i in self.finished if i < idx - 400]:
-            del self.finished[old]
+        while self.finished:
+            oldest = next(iter(self.finished))
+            if oldest > idx - self.keep_segments:
+                break
+            del self.finished[oldest]
 
     def poll_segments(self):
         """Читает новые строки списка ffmpeg: какие сегменты закрыты. Можно звать из любого потока."""
@@ -720,10 +1031,8 @@ class Recorder:
                 with open(SEG_LIST, "rb") as f:
                     f.seek(self.list_pos)
                     data = f.read()
-                self.list_misses = 0
             except OSError:
                 data = b""
-                self.list_misses += 1
             end = data.rfind(b"\n")
             if end >= 0:
                 self.list_pos += end + 1
@@ -737,38 +1046,52 @@ class Recorder:
                         self._register(idx, path, start, stop, path.stat().st_mtime)
                     except Exception:
                         continue  # битая строка или сегмент уже удалён
-            elif self.list_misses >= 20 and not self.legacy_list:
-                # список так и не появился (несколько секунд): работаем по старой схеме,
-                # «готовы» все сегменты, кроме новейшего (он ещё пишется)
-                if len(list(BUF.glob("seg_*.ts"))) >= 3:
+            now = time.monotonic()
+            if now - self.progress_at < SEGMENT_LIST_GRACE_SECONDS or now < self.segment_scan_at:
+                return
+            self.segment_scan_at = now + SEG_SECONDS
+            # A CSV can exist while its updates are delayed. A later TS file
+            # confirms that FFmpeg closed earlier ones, even without that list.
+            files = sorted((path for path in BUF.glob("seg_*.ts")
+                            if re.fullmatch(r"seg_\d+\.ts", path.name)), key=seg_index)
+            anchor = self.latest_segment
+            base = self.finished[anchor][2] if anchor in self.finished else 0
+            for path in files[:-1]:
+                idx = seg_index(path)
+                if idx <= self.latest_segment:
+                    continue
+                try:
+                    stat = path.stat()
+                except OSError:
+                    continue
+                if stat.st_size <= 0:
+                    continue
+                if not self.legacy_list:
                     self.legacy_list = True
-                    print("[~] список сегментов ffmpeg недоступен, работаю без него")
-            if self.legacy_list:
-                files = sorted(BUF.glob("seg_*.ts"))
-                for f in files[:-1]:
-                    idx = seg_index(f)
-                    if idx not in self.finished:
-                        try:
-                            self._register(idx, f, idx * SEG_SECONDS, (idx + 1) * SEG_SECONDS,
-                                           f.stat().st_mtime)
-                        except OSError:
-                            continue
-
-    def wall_end(self, idx):
-        """Когда (по часам компьютера) закончился сегмент: сглаженная привязка видео ко времени."""
-        path, start, end, mtime = self.finished[idx]
-        if not self.offsets:
-            return mtime
-        return statistics.median(self.offsets) + end
+                    print("[~] CSV сегментов задерживается, восстанавливаю закрытые файлы в буфере")
+                end = base + (idx - anchor) * SEG_SECONDS
+                self._register(idx, path, end - SEG_SECONDS, end, stat.st_mtime)
 
     def keeper(self):
         """Удаляет старые сегменты, переключает кодировщик видео, перезапускает ffmpeg,
         если он упал или завис (жив, но не закрывает сегменты)."""
-        keep = int(self.cfg["clip_seconds"] / SEG_SECONDS) + 4
+        keep = self.keep_segments
+        profile_started = time.monotonic()
+        profile_seconds = 0.0
+        profile_polls = profile_prunes = 0
         while not self.stop_flag:
+            measured_at = time.perf_counter() if self.profile_buffer else 0
             self.poll_segments()
+            if self.profile_buffer:
+                profile_seconds += time.perf_counter() - measured_at
+                profile_polls += 1
             now = time.time()
+            stall_limit = SEGMENT_STALL_SECONDS if self.had_segments else CAPTURE_STARTUP_SECONDS
             if self.proc and self.proc.poll() is not None:
+                if self.gpu_path:
+                    disable_gpu_capture(self.gpu_path)
+                    self.start_ffmpeg()
+                    continue
                 # ffmpeg падает сразу после запуска: чаще всего для текущего кодировщика
                 # нет подходящей видеокарты - пробуем следующий по списку (AMD/Intel/CPU)
                 fast = now - self.started < 8 or (self.stalled and not self.had_segments)
@@ -795,9 +1118,15 @@ class Recorder:
                     time.sleep(3)
                 if not self.stop_flag:
                     self.start_ffmpeg()
-            elif self.proc and now - self.progress_at > SEGMENT_STALL_SECONDS:
-                # ffmpeg жив, но уже несколько секунд не закрывает сегменты: завис
-                print(f"[~] ffmpeg {SEGMENT_STALL_SECONDS} с не выдаёт видео, перезапускаю захват")
+            elif self.proc and time.monotonic() - self.progress_at > stall_limit:
+                stage = "первого" if not self.had_segments else "нового"
+                message = f"[~] ffmpeg {stall_limit} с не закрывает {stage} сегмента, перезапускаю захват"
+                print(message)
+                try:
+                    with LOG_PATH.open("a", encoding="utf-8") as log:
+                        log.write(f"\n{datetime.now():%H:%M:%S} {message}\n")
+                except OSError:
+                    pass
                 self.stalled = True
                 self.capture_state = "restarting"
                 try:
@@ -812,15 +1141,43 @@ class Recorder:
                 if self.cfg.get("video_encoder") != name:
                     self.cfg["video_encoder"] = name
                     save_encoder_choice(name)
-            old = sorted(BUF.glob("seg_*.ts"))[:-keep]
-            for f in old:
-                if self.pin_from is not None and seg_index(f) >= self.pin_from:
-                    continue  # из этих сегментов сейчас собирается клип
-                try:
-                    f.unlink()
-                except Exception:
-                    pass
+            # Closed segments arrive once a second. Cleanup needn't enumerate the
+            # entire cache on every watchdog tick, including when a clip pins files.
+            monotonic_now = time.monotonic()
+            if monotonic_now >= self.prune_at:
+                measured_at = time.perf_counter() if self.profile_buffer else 0
+                self.prune_at = monotonic_now + SEG_SECONDS
+                self._prune_segments(keep)
+                if self.profile_buffer:
+                    profile_seconds += time.perf_counter() - measured_at
+                    profile_prunes += 1
+            if self.profile_buffer and monotonic_now - profile_started >= 60:
+                print(f"[perf] буфер: {profile_seconds * 1000:.1f} мс за "
+                      f"{monotonic_now - profile_started:.1f} с, "
+                      f"чтений списка: {profile_polls}, чисток: {profile_prunes}")
+                profile_started = monotonic_now
+                profile_seconds = 0.0
+                profile_polls = profile_prunes = 0
             time.sleep(0.5)
+
+    def _prune_segments(self, keep):
+        with self.list_lock:
+            # FFmpeg numbers files sequentially. The CSV identifies the newest
+            # closed file, so leave the file currently being written alone.
+            end = self.latest_segment - keep
+            if self.pin_from is not None:
+                end = min(end, self.pin_from - 1)
+            pending = range(self.next_cleanup_segment, end + 1)
+            for index in chain(tuple(self.cleanup_retry), pending):
+                if index > end:
+                    continue
+                try:
+                    (BUF / f"seg_{index:06d}.ts").unlink(missing_ok=True)
+                except OSError:
+                    self.cleanup_retry.add(index)
+                else:
+                    self.cleanup_retry.discard(index)
+            self.next_cleanup_segment = max(self.next_cleanup_segment, end + 1)
 
     def stop(self):
         self.stop_flag = True
@@ -845,53 +1202,83 @@ class Recorder:
                 offset_ms=-self.cfg["audio_offset_ms"])
         except Exception as e:
             print(f"[!] звук не приклеился ({e}), сохраняю без звука")
-            shutil.copyfile(silent, out)
+            try:
+                subprocess.run(
+                    [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(silent),
+                     "-c", "copy", "-movflags", "+faststart", str(out)],
+                    creationflags=0x08000000, capture_output=True, check=True)
+            except (OSError, subprocess.SubprocessError):
+                shutil.copyfile(silent, out)
 
-    def save_clip(self, game, locked=False, *, return_path=False):
+    def save_clip(self, game, locked=False, *, return_path=False, end_at=None, on_export=None):
         """Собирает клип из ГОТОВЫХ сегментов. locked=True: замок save_lock уже взят вызывающим
         (так два нажатия хоткея подряд не запустят два экспорта), а мы его отпускаем."""
         if not locked and not self.save_lock.acquire(blocking=False):
             return False
         try:
-            output = self._save_clip(game)
+            if end_at is None:
+                end_at = clip_end_at(self.cfg, time.time())
+            output = self._save_clip(game, end_at, on_export)
             return output if return_path else bool(output)
         except Exception as e:
             print(f"[!] не удалось сохранить клип: {e}")
             return False
         finally:
-            self.pin_from = None
+            with self.list_lock:
+                self.pin_from = None
             self.save_lock.release()
 
-    def _save_clip(self, game):
-        # ждём, пока закроется сегмент с моментом нажатия, чтобы конец не обрезался
-        pressed = time.time()
-        time.sleep(0.3)
-        self.poll_segments()
-        current = max((seg_index(f) for f in BUF.glob("seg_*.ts")), default=-1)
-        deadline = time.time() + 3
-        while time.time() < deadline and current >= 0 and current not in self.finished:
-            time.sleep(0.05)
+    def _clip_snapshot(self, end_at):
+        """Дожидается закрытого сегмента, покрывающего запрошенный конец клипа."""
+        deadline = time.monotonic() + max(end_at - time.time(), 0) + 4
+        after_index = self.last_index if self.cfg["continue_from_last_clip"] else -1
+        limit = max(1, int(self.cfg["clip_seconds"] / SEG_SECONDS))
+        while not self.stop_flag:
             self.poll_segments()
-        with self.list_lock:  # «снимок»: только закрытые сегменты, файлы которых на месте
-            ready = sorted(i for i in self.finished
-                           if i <= current and self.finished[i][0].exists())
-        if self.cfg["continue_from_last_clip"]:
-            ready = [i for i in ready if i > self.last_index]
-        ready = ready[-int(self.cfg["clip_seconds"] / SEG_SECONDS):]
-        if not ready:
-            print("[!] нет нового видео с момента прошлого клипа, подожди пару секунд")
+            with self.list_lock:
+                if time.time() >= end_at and self.finished:
+                    offset = statistics.median(self.offsets)
+                    if offset + self.finished[self.latest_segment][2] >= end_at:
+                        last = next(i for i, segment in self.finished.items()
+                                    if offset + segment[2] >= end_at)
+                        ready = []
+                        for i in reversed(self.finished):
+                            if i > last:
+                                continue
+                            if i <= after_index:
+                                break
+                            if self.finished[i][0].exists():
+                                ready.append(i)
+                                if len(ready) == limit:
+                                    break
+                        if ready and ready[0] == last:
+                            self.pin_from = ready[-1]
+                            return last, offset + self.finished[last][2], [
+                                self.finished[i] for i in reversed(ready)]
+                        break
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
+        return None
+
+    def _save_clip(self, game, end_at, on_export):
+        snapshot = self._clip_snapshot(end_at)
+        if snapshot is None:
+            print("[!] нет готового видео до запрошенного конца клипа")
             return False
-        self.pin_from = ready[0]  # пока идёт склейка, эти сегменты не удаляем
-        segs = [self.finished[i][0] for i in ready]
-        total = sum(max(self.finished[i][2] - self.finished[i][1], 0.0) for i in ready)
+        last, seg_end, segments = snapshot
+        segs = [path for path, _, _, _ in segments]
+        total = sum(max(end - start, 0.0) for _, start, end, _ in segments)
         if total <= 0:
-            total = len(ready) * SEG_SECONDS
-        seg_end = self.wall_end(ready[-1])  # момент, где кончается последний кусок
-        extra = max(seg_end - (pressed + 0.3) + END_CUT, 0)  # лишнее в конце
-        end_ts = seg_end - extra
-        length = max(total - extra, 0.5)
-        print(f"замер: кусков {len(segs)}, после нажатия {seg_end - pressed:.2f}, "
-              f"срезаю {extra:.2f}, длина {length:.2f}")
+            total = len(segs) * SEG_SECONDS
+        extra = max(seg_end - end_at, 0)
+        length = total - extra
+        if length <= 0:
+            print("[!] конец клипа раньше доступных кадров")
+            return False
+        if on_export:
+            on_export()
+        print(f"замер: кусков {len(segs)}, срезаю {extra:.2f}, длина {length:.2f}")
         out_dir = Path(self.cfg["save_dir"]) / game
         out_dir.mkdir(parents=True, exist_ok=True)
         out = out_dir / (datetime.now().strftime("%d.%m.%Y %H-%M-%S") + ".mp4")
@@ -899,19 +1286,31 @@ class Recorder:
         # апостроф в пути (например, в имени пользователя) надо экранировать для ffmpeg
         lst.write_text("".join("file '{}'\n".format(s.as_posix().replace("'", "'\\''"))
                                for s in segs), encoding="utf-8")
-        silent = BUF / "silent.mp4"
-        r = subprocess.run(
-            [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-             "-f", "concat", "-safe", "0", "-i", str(lst),
-             "-t", f"{length:.3f}", "-c", "copy", "-movflags", "+faststart", str(silent)],
-            creationflags=0x08000000, capture_output=True, text=True)
-        lst.unlink(missing_ok=True)
-        if r.returncode != 0:
-            print(f"[!] не удалось склеить клип: {r.stderr.strip()}")
-            return False
-        self.add_audio(silent, out, end_ts)
-        silent.unlink(missing_ok=True)
-        self.last_index = ready[-1]
+        # Without audio, remux once directly to the destination filesystem. With
+        # audio, keep the measured video duration as the source of A/V timing.
+        has_audio = self.audio is not None and (
+            getattr(self.audio, "has_mic", True) or getattr(self.audio, "has_system", True))
+        movflags = [] if has_audio else ["-movflags", "+faststart"]
+        with tempfile.TemporaryDirectory(prefix="cliptool_", dir=out_dir) as staging:
+            pending = Path(staging) / "clip.mp4"
+            silent = BUF / "silent.mp4" if has_audio else pending
+            try:
+                result = subprocess.run(
+                    [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                     "-f", "concat", "-safe", "0", "-i", str(lst),
+                     "-t", f"{length:.3f}", "-c", "copy", *movflags, str(silent)],
+                    creationflags=0x08000000, capture_output=True, text=True)
+                if result.returncode != 0:
+                    print(f"[!] не удалось склеить клип: {result.stderr.strip()}")
+                    return False
+                if has_audio:
+                    self.add_audio(silent, pending, end_at)
+                pending.replace(out)
+            finally:
+                lst.unlink(missing_ok=True)
+                if has_audio:
+                    silent.unlink(missing_ok=True)
+        self.last_index = last
         print(f"[ok] клип сохранён ({len(segs)} сек): {out}")
         return out
 
@@ -954,8 +1353,10 @@ def main():
         while True:
             while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
                 if msg.message == 0x0312:  # WM_HOTKEY
+                    end_at = clip_end_at(cfg, time.time())
                     game = foreground_game(cfg)
-                    threading.Thread(target=rec.save_clip, args=(game,), daemon=True).start()
+                    threading.Thread(target=rec.save_clip, args=(game,), kwargs={"end_at": end_at},
+                                     daemon=True).start()
             time.sleep(0.03)
     except KeyboardInterrupt:
         pass

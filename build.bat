@@ -101,6 +101,7 @@ python -m PyInstaller ^
  --hidden-import PySide6.QtMultimedia ^
  --hidden-import PySide6.QtMultimediaWidgets ^
  --add-binary "%FF%;." ^
+ --add-data "ffmpeg-multi-gpu;ffmpeg-multi-gpu" ^
  --add-data "applepay.mp3;." ^
  --add-data "fonts;fonts" ^
  ClipTool_Qt.pyw

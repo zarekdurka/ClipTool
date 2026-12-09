@@ -18,7 +18,7 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-APP_VERSION = "1.8"
+APP_VERSION = "2.0"
 REPO = "zarekdurka/ClipTool"
 ASSET_NAME = "ClipTool-Setup.exe"
 API_URL = f"https://api.github.com/repos/{REPO}/releases/latest"

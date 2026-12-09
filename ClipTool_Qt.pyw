@@ -1,9 +1,7 @@
-﻿import sys, os, ctypes, json, threading, time, subprocess, tempfile, winreg
+﻿import sys, os, ctypes, json, threading, time, subprocess, tempfile, winreg, hashlib
 from pathlib import Path
-from datetime import datetime
+from stat import FILE_ATTRIBUTE_REPARSE_POINT
 from PySide6 import QtCore as C, QtGui as G, QtWidgets as W
-from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
-from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
 
 import cliptool as core
 import cliptool_record as rec
@@ -27,12 +25,12 @@ def load_ui_font(app):
 
 
 STYLE = """
-QWidget {color:#ece8f5;font:13px '@UI_FONT@';}
+QWidget {color:#ece8f5;font:600 13px '@UI_FONT@';}
 QWidget#main,QWidget#library,QWidget#quick,QScrollArea,QScrollArea>QWidget>QWidget {background:#15121e;}
 QWidget#main {background:#15121e;}
 QWidget#quick {border:1px solid #514465;border-radius:16px;}
 QFrame#libraryHeader,QFrame#quickTopCard,QFrame#libraryInfoCard,QFrame#libraryListCard,QFrame#libraryEditorCard,QWidget#videoHostCard,QFrame#libraryControlCard {background:#211c2e;border:1px solid #30283e;border-radius:16px;}
-QFrame#quickTopCard {padding:4px 0;}
+QFrame#quickTopCard {border-radius:11px;}
 QFrame#libraryHeader {padding:4px 2px;}
 QLabel#libraryPageTitle {font-size:24px;font-weight:700;}
 QLabel#librarySubtitle {font-size:13px;}
@@ -49,7 +47,11 @@ QToolButton#fullscreenClose {background:#8255e7;color:white;border:1px solid #91
 QWidget#videoHostCard {padding:8px;}
 QPushButton#miniPrimary {border-radius:13px;font-size:15px;font-weight:650;padding:13px;}
 QLabel#miniStatus {color:#b9aecb;font-size:12px;padding:2px 0;}
-QPushButton#quickRecordButton {min-height:22px;padding:5px 8px;border-radius:8px;}
+QWidget#quickPanel QPushButton {min-height:20px;padding:4px 7px;border-radius:8px;}
+QWidget#quickPanel QPushButton[recordAction] {min-height:20px;padding:4px 7px;border-radius:8px;}
+QWidget#quickPanel QComboBox {min-height:20px;padding:4px 30px 4px 8px;border-radius:8px;}
+QWidget#quickPanel QPushButton#monitorPickerButton {min-height:0;max-height:28px;padding:0 30px 0 8px;}
+QWidget#quickPanel QTabBar::tab {padding:5px 16px;border-radius:7px;}
 QLabel#pageTitle {font-size:25px;font-weight:700;}
 QLabel {background:transparent;}
 QGroupBox {background:#211c2e;border:1px solid #30283e;border-radius:14px;margin-top:18px;padding:16px;}
@@ -72,26 +74,33 @@ QPushButton:disabled {color:#766e86;}
 QPushButton[accent="true"] {background:#8255e7;border-color:#9168f2;color:white;font-weight:600;}
 QPushButton[accent="true"]:hover {background:#9469f4;}
 
-QPushButton[recordAction="start"],QPushButton[recordAction="pause"],QPushButton[recordAction="stop"] {min-height:40px;padding:8px 10px;border-radius:10px;font-weight:600;}
+QPushButton[recordAction="start"],QPushButton[recordAction="pause"],QPushButton[recordAction="stop"] {padding:8px 10px;border-radius:10px;font-weight:600;}
 QWidget#settingCheckRow {min-height:28px;}
 QComboBox {padding-right:34px;combobox-popup:0;}
 QComboBox:on {border-color:#9271e8;background:#352b48;}
 QComboBox::drop-down {subcontrol-origin:padding;subcontrol-position:top right;border:0;width:30px;}
 QComboBox::down-arrow {image:url(@DOWN@);width:12px;height:8px;}
+QComboBox[animatedArrow="true"]::down-arrow {image:none;width:0;height:0;}
 QSpinBox,QDoubleSpinBox {padding-right:28px;}
 QSpinBox::up-button,QDoubleSpinBox::up-button {subcontrol-origin:border;subcontrol-position:top right;width:25px;border:0;}
 QSpinBox::down-button,QDoubleSpinBox::down-button {subcontrol-origin:border;subcontrol-position:bottom right;width:25px;border:0;}
 QSpinBox::up-arrow,QDoubleSpinBox::up-arrow {image:url(@UP@);width:10px;height:7px;}
 QSpinBox::down-arrow,QDoubleSpinBox::down-arrow {image:url(@DOWN@);width:10px;height:7px;}
-QWidget#detailComboPopup {background:#252032;border:0;}
+QWidget#detailComboPopup {background:transparent;border:0;}
+QWidget#detailComboPopup QAbstractItemView {background:transparent;}
 QComboBox QAbstractItemView {background:#252032;color:#ece8f5;selection-background-color:#594188;selection-color:#ffffff;border:1px solid transparent;border-radius:0;padding:5px;outline:0;}
 QComboBox QAbstractItemView::item {min-height:32px;padding:4px 10px;border-radius:5px;}
 QComboBox QAbstractItemView::item:hover {background:#403451;}
 QComboBox QAbstractItemView::item:selected {background:#594188;color:#ffffff;}
 QListWidget {background:#211c2e;selection-background-color:#403451;selection-color:#ffffff;border:1px solid #30283e;border-radius:8px;outline:0;}
 QListWidget::item {padding:8px;border-radius:5px;color:#ece8f5;}
+QListWidget[libraryList="true"]::item {padding-right:34px;}
 QListWidget::item:hover {background:#403451;color:#ffffff;}
 QListWidget::item:selected,QListWidget::item:selected:active,QListWidget::item:selected:!active {background:#403451;color:#ffffff;border:1px solid #403451;}
+QPushButton[libraryAction="true"] {padding:5px 7px;min-height:18px;border-radius:7px;font-size:12px;background:transparent;border-color:#9271e8;color:#c4b5fd;font-weight:600;}
+QPushButton[libraryAction="true"]:hover {background:#403451;}
+QPushButton[libraryAction="true"]:pressed {background:#50406a;}
+QPushButton[libraryAction="true"]:disabled {background:transparent;color:#766e86;border-color:#3c324e;}
 QTabWidget::pane {border:1px solid #30283e;border-radius:14px;background:#1c1828;top:-1px;}
 QTabWidget::tab-bar {alignment:center;} QTabBar::tab {padding:10px 20px;background:#2c253a;border-radius:9px;margin:2px;}
 QTabBar::tab:selected {background:#8255e7;color:white;} QTabBar::tab:hover:!selected {background:#403451;}
@@ -108,7 +117,7 @@ QScrollBar::handle:horizontal {background:#514765;border-radius:4px;min-width:28
 QScrollBar::handle:horizontal:hover {background:#79649f;}
 QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal {width:0;}
 QScrollBar::add-page:horizontal,QScrollBar::sub-page:horizontal {background:none;}
-QToolTip {background:#211c2e;color:#ece8f5;border:1px solid #3c324e;padding:7px 10px;font:12px '@UI_FONT@';}
+QToolTip {background:#211c2e;color:#ece8f5;border:1px solid #3c324e;padding:7px 10px;font:600 12px '@UI_FONT@';}
 QWidget#quickPanel {background:transparent;border:0;}
 QFrame#infoCard {background:#211c2e;border:1px solid #74629a;border-radius:12px;}
 QLabel#infoCardText {background:transparent;font-size:13px;color:#ece8f5;}
@@ -117,12 +126,9 @@ QPushButton#clearHotkey {background:transparent;border:1px solid #3c324e;border-
 QPushButton#clearHotkey:hover {background:#403451;border-color:#9469f4;}
 QPushButton#clearHotkey:pressed {background:#50406a;}
 QPushButton#assignHotkey {text-align:left;padding-left:14px;}
-QPushButton#copyClip {background:transparent;border-color:#9271e8;color:#c4b5fd;font-weight:600;}
-QPushButton#copyClip:hover {background:#403451;}
-QPushButton#copyClip:disabled {color:#766e86;border-color:#3c324e;}
 QPushButton#monitorPickerButton {background:#30283f;color:#ece8f5;border:1px solid #3c324e;border-radius:10px;padding:0 34px 0 12px;text-align:left;min-height:36px;max-height:36px;}
 QPushButton#monitorPickerButton:hover {background:#403451;border-color:#55446e;}
-QMenu#monitorPickerMenu {background:#252032;color:#ece8f5;border:1px solid transparent;border-radius:0;padding:6px;}
+QMenu#monitorPickerMenu {background:transparent;color:#ece8f5;border:1px solid transparent;padding:6px;}
 QWidget#monitorPickerRow {background:transparent;}
 QWidget#monitorPickerRow QCheckBox {spacing:9px;padding:4px 2px;color:#ece8f5;background:transparent;min-height:30px;}
 QCheckBox#monitorCheck {spacing:10px;padding:4px 2px;color:#ece8f5;background:transparent;min-height:32px;}
@@ -133,6 +139,7 @@ QCheckBox#monitorCheck::indicator:checked {width:16px;height:16px;image:url(@MON
 QSlider::groove:horizontal {height:5px;background:#3c324e;border-radius:2px;} QSlider::sub-page:horizontal {background:#8255e7;border-radius:2px;}
 QSlider::handle:horizontal {background:#a78bfa;width:15px;margin:-5px 0;border-radius:7px;}
 QCheckBox {spacing:10px;} QCheckBox::indicator {width:36px;height:20px;image:url(@OFF@);} QCheckBox::indicator:checked {image:url(@ON@);} 
+QCheckBox#replayToggle::indicator,QCheckBox#replayToggle::indicator:checked {width:44px;height:24px;image:none;background:transparent;border:0;}
 QSplitter::handle {background:#15121e;width:8px;}
 QFrame#sidebar {background:#191523;border:1px solid #30283e;border-radius:16px;}
 QWidget#mainContent {background:transparent;}
@@ -201,6 +208,7 @@ QPushButton#navButton:checked,QPushButton#navButton[navActive="true"] {backgroun
 QPushButton[themeChoice="true"] {padding:9px 12px;min-height:24px;background:#f0edf6;color:#292337;border:1px solid #ded8e9;}
 QPushButton[themeChoice="true"]:checked {background:#8255e7;border:1px solid #8c5bea;color:#ffffff;font-weight:600;}
 QFrame#libraryHeader,QFrame#quickTopCard,QFrame#libraryInfoCard,QFrame#libraryListCard,QFrame#libraryEditorCard,QWidget#videoHostCard,QFrame#libraryControlCard {background:#ffffff;border:1px solid #ded8e9;border-radius:16px;}
+QPushButton[libraryAction="true"]:enabled:!hover:!pressed {background:#ffffff;}
 QGroupBox#indicatorSettingsBox {background:#faf8fd;border:1px solid #e7e0f0;}
 QGroupBox#indicatorSettingsBox[locked="true"] {background:#efedf2;border-color:#d7d3dd;color:#a6a1ad;}
 QGroupBox#indicatorSettingsBox[locked="true"] QComboBox {background:#e6e3e9;border-color:#d8d4dd;color:#a6a1ad;}
@@ -209,7 +217,6 @@ QGroupBox#indicatorSettingsBox[locked="true"] QSlider::groove:horizontal {backgr
 QGroupBox#indicatorSettingsBox[locked="true"] QSlider::handle:horizontal {background:#b9b4c1;}
 QPushButton#monitorPickerButton {background:#f0edf6;color:#292337;border:1px solid #ded8e9;border-radius:10px;padding:0 34px 0 12px;text-align:left;min-height:36px;max-height:36px;}
 QPushButton#monitorPickerButton:hover {background:#e7e0f1;border-color:#cfc3e1;}
-QMenu#monitorPickerMenu {background:#ffffff;color:#292337;border:1px solid #ded8e9;border-radius:0;padding:6px;}
 QCheckBox#monitorCheck {color:#292337;background:transparent;}
 QPushButton#ghostButton {background:transparent;border:1px solid #ded8e9;color:#514765;}
 QPushButton#ghostButton:hover {background:#eeeaf4;border-color:#cfc3e1;}
@@ -231,6 +238,35 @@ QGroupBox#indicatorSettingsBox[locked="true"] QSlider::handle:horizontal {backgr
 QPushButton#navButton {color:#c9c1d8;text-align:left;padding:12px 14px;background:transparent;border:1px solid transparent;border-radius:10px;}
 QPushButton#navButton:hover {background:#2b2439;border-color:#39304a;}
 QPushButton#navButton:checked,QPushButton#navButton[navActive="true"] {background:#35294d;border:1px solid #5b4388;color:#ffffff;}
+"""
+    header_top, header_bottom, surface, edge, track = (
+        ('#f9f4ff', '#e9dcff', '#ffffff', '#d6c6ef', '#ece4f7') if theme == 'light'
+        else ('#3c2b59', '#2b2140', '#211b32', '#504065', '#191424')
+    )
+    result += f"""
+QWidget#quickPanel QFrame#quickTopCard {{
+    background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 {header_top},stop:1 {header_bottom});
+    border:1px solid {edge};border-radius:14px;
+}}
+QWidget#quickPanel QFrame#quickAudioCard {{
+    background:{surface};border:1px solid {edge};border-radius:12px;
+}}
+QWidget#quickPanel QLabel#miniStatus {{color:{muted_text};font-size:11px;font-weight:600;}}
+QWidget#quickPanel QLabel#quickBrandLabel,QWidget#quickPanel QLabel#miniStatus {{
+    qproperty-alignment:AlignLeft; margin:0; padding:0;
+}}
+QWidget#quickPanel QTabWidget::pane {{background:{surface};border:1px solid {edge};border-radius:12px;}}
+QWidget#quickPanel QTabBar::tab {{background:{track};min-width:102px;padding:5px 9px;margin:0 2px 3px;}}
+QWidget#quickPanel QTabBar::tab:hover:!selected {{border:1px solid {edge};padding:4px 8px;}}
+QWidget#quickPanel QTabBar::tab:selected {{
+    background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #9669f0,stop:1 #7745d0);
+    color:white;
+}}
+QPushButton#openLibraryButton {{
+    background:#ffffff;color:#302044;border:1px solid {edge};font-weight:700;
+}}
+QPushButton#openLibraryButton:hover {{background:#eee5fc;}}
+QPushButton#openLibraryButton:pressed {{background:#ded3f4;}}
 """
     for key, data in assets.items():
         file = folder / (key + '.svg')
@@ -502,7 +538,6 @@ class SettingsScrollArea(W.QScrollArea):
     def __init__(self):
         super().__init__()
         self._top_fade = SettingsEdgeFade(self, True)
-        self._bottom_fade = SettingsEdgeFade(self, False)
         self.setVerticalScrollBar(AccentScrollBar(self))
         self.viewport().installEventFilter(self)
         self.verticalScrollBar().valueChanged.connect(self._layout_fades)
@@ -522,51 +557,26 @@ class SettingsScrollArea(W.QScrollArea):
         viewport = self.viewport()
         height = min(72, viewport.height() // 3)
         bar = self.verticalScrollBar()
-        edges = (
-            (self._top_fade, 0, bar.value() - bar.minimum()),
-            (self._bottom_fade, viewport.height() - height, bar.maximum() - bar.value()),
-        )
-        for fade, y, distance in edges:
-            fade.setGeometry(0, y, viewport.width(), height)
-            strength = min(1.0, max(0.55, distance / 80.0)) if height and distance else 0.0
-            fade.set_strength(strength,
-                              immediate=immediate or not self.isVisible())
+        distance = bar.value() - bar.minimum()
+        self._top_fade.setGeometry(0, 0, viewport.width(), height)
+        strength = min(1.0, max(0.55, distance / 80.0)) if height and distance else 0.0
+        self._top_fade.set_strength(strength, immediate=immediate or not self.isVisible())
 
 
-class PopupOutline(W.QWidget):
-    def __init__(self, popup):
-        super().__init__(popup)
-        self.setAttribute(C.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.setAttribute(C.Qt.WidgetAttribute.WA_NoSystemBackground, True)
-        self._border = G.QPainterPath()
-        popup.installEventFilter(self)
+def configure_rounded_dropdown(popup):
+    popup.setWindowFlag(C.Qt.WindowType.FramelessWindowHint, True)
+    popup.setWindowFlag(C.Qt.WindowType.NoDropShadowWindowHint, True)
+    popup.setAttribute(C.Qt.WidgetAttribute.WA_TranslucentBackground, True)
 
-    def eventFilter(self, popup, event):
-        if event.type() in (C.QEvent.Type.Show, C.QEvent.Type.Resize):
-            self.setGeometry(popup.rect())
-            frame = C.QRectF(self.rect())
-            outer = self._rounded_region(frame, 9)
-            popup.setMask(outer)
-            self._border = G.QPainterPath()
-            self._border.addRoundedRect(frame.adjusted(1.5, 1.5, -1.5, -1.5), 7.5, 7.5)
-            self.raise_()
-            self.update()
-        return False
 
-    @staticmethod
-    def _rounded_region(rect, radius):
-        path = G.QPainterPath()
-        path.addRoundedRect(rect, radius, radius)
-        return G.QRegion(path.toFillPolygon().toPolygon())
-
-    def paintEvent(self, event):
-        painter = G.QPainter(self)
-        painter.setRenderHint(G.QPainter.RenderHint.Antialiasing, True)
-        light = W.QApplication.palette().color(G.QPalette.ColorRole.Window).lightness() > 127
-        painter.setPen(G.QPen(G.QColor('#d8d0e4' if light else '#514465'), 1))
-        painter.setBrush(C.Qt.BrushStyle.NoBrush)
-        painter.drawPath(self._border)
-        painter.end()
+def paint_dropdown_background(popup):
+    light = W.QApplication.palette().color(G.QPalette.ColorRole.Window).lightness() > 127
+    painter = G.QPainter(popup)
+    painter.setRenderHint(G.QPainter.RenderHint.Antialiasing)
+    painter.setBrush(G.QColor('#ffffff' if light else '#252032'))
+    painter.setPen(G.QPen(G.QColor('#d8d0e4' if light else '#514465'), 1))
+    painter.drawRoundedRect(C.QRectF(popup.rect()).adjusted(.5, .5, -.5, -.5), 9, 9)
+    painter.end()
 
 
 def place_popup_with_gap(anchor, popup):
@@ -584,6 +594,12 @@ def place_popup_with_gap(anchor, popup):
 class DetailCombo(W.QComboBox):
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setProperty('animatedArrow', True)
+        self._arrow_angle = 0.0
+        self._arrow_animation = C.QVariantAnimation(self)
+        self._arrow_animation.setDuration(170)
+        self._arrow_animation.setEasingCurve(C.QEasingCurve.Type.InOutCubic)
+        self._arrow_animation.valueChanged.connect(self._set_arrow_angle)
         view = W.QListView(self)
         view.setUniformItemSizes(True)
         # Do not let the popup auto-scroll when the pointer rests near its edge.
@@ -598,14 +614,50 @@ class DetailCombo(W.QComboBox):
         self.setView(view)
         popup = view.window()
         popup.setObjectName('detailComboPopup')
-        popup.setWindowFlag(C.Qt.WindowType.NoDropShadowWindowHint, True)
-        popup.setAttribute(C.Qt.WidgetAttribute.WA_TranslucentBackground, False)
-        self._popup_outline = PopupOutline(popup)
+        configure_rounded_dropdown(popup)
+        self._popup = popup
+        popup.installEventFilter(self)
         # Keep the popup compact: no empty eighth row at the bottom.
         self.setMaxVisibleItems(7)
         self.setSizeAdjustPolicy(W.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.setMinimumContentsLength(12)
         self.currentTextChanged.connect(self.setToolTip)
+
+    def eventFilter(self, obj, event):
+        if obj is getattr(self, '_popup', None):
+            if event.type() == C.QEvent.Type.Paint:
+                paint_dropdown_background(obj)
+                return True
+            if event.type() in (C.QEvent.Type.Show, C.QEvent.Type.Hide):
+                animation = self._arrow_animation
+                animation.stop()
+                animation.setStartValue(self._arrow_angle)
+                animation.setEndValue(90.0 if event.type() == C.QEvent.Type.Show else 0.0)
+                animation.start()
+        return super().eventFilter(obj, event)
+
+    def _set_arrow_angle(self, angle):
+        self._arrow_angle = angle
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        option = W.QStyleOptionComboBox()
+        self.initStyleOption(option)
+        arrow = self.style().subControlRect(
+            W.QStyle.ComplexControl.CC_ComboBox, option, W.QStyle.SubControl.SC_ComboBoxArrow, self
+        )
+        painter = G.QPainter(self)
+        painter.setRenderHint(G.QPainter.RenderHint.Antialiasing, True)
+        painter.translate(C.QRectF(arrow).center())
+        painter.rotate(self._arrow_angle)
+        color = G.QColor(_PICKER_ARROW_COLOR)
+        if not self.isEnabled():
+            color.setAlphaF(.45)
+        painter.setPen(G.QPen(color, 1.7, C.Qt.PenStyle.SolidLine,
+                              C.Qt.PenCapStyle.RoundCap, C.Qt.PenJoinStyle.RoundJoin))
+        painter.drawPolyline([C.QPointF(-2, -4), C.QPointF(2, 0), C.QPointF(-2, 4)])
+        painter.end()
 
     def wheelEvent(self, event):
         # A combo under the pointer must not silently change its value while
@@ -708,26 +760,237 @@ def recent_mp4_files(folder):
     return sorted(entries, key=lambda x: (x[0], x[1].name.casefold()), reverse=True)
 
 
+ROOT_FOLDER_ROLE = C.Qt.ItemDataRole.UserRole + 1
+
+
+class LibraryItemDelegate(W.QStyledItemDelegate):
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        view = self.parent()
+        if index == view.drop_index:
+            painter.save()
+            painter.setBrush(C.Qt.BrushStyle.NoBrush)
+            painter.setPen(G.QPen(G.QColor('#9e79ed'), 2))
+            painter.drawRoundedRect(option.rect.adjusted(1, 1, -2, -2), 5, 5)
+            painter.restore()
+        if index.data(ROOT_FOLDER_ROLE):
+            return
+        if index == view.hover_index or option.state & W.QStyle.StateFlag.State_Selected:
+            rect = view.delete_rect(option.rect)
+            color = G.QColor(_PICKER_ARROW_COLOR)
+            if rect.contains(view.viewport().mapFromGlobal(G.QCursor.pos())):
+                color = G.QColor('#d65372')
+            painter.save()
+            painter.setRenderHint(G.QPainter.RenderHint.Antialiasing, True)
+            painter.translate(C.QRectF(rect).center())
+            painter.setPen(G.QPen(color, 1.4, C.Qt.PenStyle.SolidLine, C.Qt.PenCapStyle.RoundCap))
+            painter.drawLine(C.QPointF(-6, -4), C.QPointF(6, -4))
+            painter.drawLine(C.QPointF(-2, -6), C.QPointF(2, -6))
+            painter.drawPolyline([C.QPointF(-4, -4), C.QPointF(-3.5, 6),
+                                  C.QPointF(3.5, 6), C.QPointF(4, -4)])
+            painter.restore()
+
+
 class DragList(W.QListWidget):
+    deleteRequested = C.Signal(object)
+    pathsDropped = C.Signal(list, object)
+    focused = C.Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setProperty('libraryList', True)
         self.setHorizontalScrollBarPolicy(C.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBar(AccentScrollBar(self))
         self.setTextElideMode(C.Qt.TextElideMode.ElideRight)
+        self.setVerticalScrollMode(W.QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.setUniformItemSizes(True)
         self.setSpacing(2)
+        self.setSelectionMode(W.QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.setDragEnabled(True)
+        self.setMouseTracking(True)
+        self.hover_index = C.QPersistentModelIndex()
+        self.drop_index = C.QPersistentModelIndex()
+        self._delete_press = C.QPersistentModelIndex()
+        self._drag_scroll = C.QTimer(self)
+        self._drag_scroll.setInterval(55)
+        self._drag_scroll.timeout.connect(self._scroll_during_drag)
+        self.setItemDelegate(LibraryItemDelegate(self))
+        bar = self.verticalScrollBar()
+        self._wheel_scroll = C.QPropertyAnimation(bar, b'value', self)
+        self._wheel_scroll.setDuration(145)
+        self._wheel_scroll.setEasingCurve(C.QEasingCurve.Type.OutCubic)
+        bar.valueChanged.connect(self._update_hover)
+        bar.actionTriggered.connect(self._wheel_scroll.stop)
+        bar.rangeChanged.connect(self._wheel_scroll.stop)
+
+    def wheelEvent(self, event):
+        delta = event.angleDelta().y()
+        if (event.pixelDelta().y() or event.phase() != C.Qt.ScrollPhase.NoScrollPhase
+                or not delta or not self.count()):
+            self._wheel_scroll.stop()
+            return super().wheelEvent(event)
+        bar = self.verticalScrollBar()
+        lines = W.QApplication.wheelScrollLines()
+        step = (self.sizeHintForRow(0) + 2 * self.spacing()) * lines
+        if lines < 0:
+            step = bar.pageStep()
+        animation = self._wheel_scroll
+        running = animation.state() == C.QAbstractAnimation.State.Running
+        origin = animation.endValue() if running else bar.value()
+        target = max(bar.minimum(), min(origin - round(delta * step / 120), bar.maximum()))
+        if target != origin:
+            animation.stop()
+            animation.setStartValue(bar.value())
+            animation.setEndValue(target)
+            animation.start()
+        event.accept()
+
+    @staticmethod
+    def delete_rect(row):
+        return C.QRect(row.right() - 29, row.center().y() - 12, 24, 24)
+
+    def _delete_at(self, pos):
+        item = self.itemAt(pos)
+        if item and not item.data(ROOT_FOLDER_ROLE) and self.delete_rect(self.visualItemRect(item)).contains(pos):
+            return item
+        return None
+
+    def _update_hover(self, *_):
+        viewport = self.viewport()
+        index = self.indexAt(viewport.mapFromGlobal(G.QCursor.pos())) if viewport.underMouse() else C.QModelIndex()
+        self.hover_index = C.QPersistentModelIndex(index)
+        viewport.update()
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self.focused.emit()
+
+    def selectionCommand(self, index, event=None):
+        if not index.isValid() and isinstance(event, G.QMouseEvent):
+            return C.QItemSelectionModel.SelectionFlag.NoUpdate
+        return super().selectionCommand(index, event)
+
+    def viewportEvent(self, event):
+        if event.type() == C.QEvent.Type.Leave:
+            self.hover_index = C.QPersistentModelIndex()
+            self.viewport().update()
+        elif event.type() in (C.QEvent.Type.MouseMove, C.QEvent.Type.ToolTip):
+            pos = event.position().toPoint() if event.type() == C.QEvent.Type.MouseMove else event.pos()
+            self.hover_index = C.QPersistentModelIndex(self.indexAt(pos))
+            self.viewport().update()
+            if event.type() == C.QEvent.Type.ToolTip and self._delete_at(pos):
+                W.QToolTip.showText(event.globalPos(), 'Удалить', self.viewport())
+                return True
+        return super().viewportEvent(event)
+
+    def mousePressEvent(self, event):
+        self._wheel_scroll.stop()
+        pos = event.position().toPoint()
+        if (event.button() == C.Qt.MouseButton.LeftButton
+                and event.modifiers() == C.Qt.KeyboardModifier.NoModifier
+                and self._delete_at(pos)):
+            self._delete_press = C.QPersistentModelIndex(self.indexAt(pos))
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event):
+        self._wheel_scroll.stop()
+        super().keyPressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._delete_press.isValid() and event.button() == C.Qt.MouseButton.LeftButton:
+            index = self._delete_press
+            self._delete_press = C.QPersistentModelIndex()
+            pos = event.position().toPoint()
+            item = self._delete_at(pos)
+            if index == self.indexAt(pos) and item:
+                self.deleteRequested.emit(item)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == C.Qt.MouseButton.LeftButton and self._delete_at(event.position().toPoint()):
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
     def startDrag(self, actions):
-        item = self.currentItem()
-        if item is None:
-            return
-        p = item.data(C.Qt.ItemDataRole.UserRole)
-        if not p:
+        self._wheel_scroll.stop()
+        urls = [
+            C.QUrl.fromLocalFile(item.data(C.Qt.ItemDataRole.UserRole))
+            for item in self.selectedItems() if not item.data(ROOT_FOLDER_ROLE)
+        ]
+        if not urls:
             return
         mime = C.QMimeData()
-        mime.setUrls([C.QUrl.fromLocalFile(str(p))])
-        d = G.QDrag(self)
-        d.setMimeData(mime)
-        d.exec(C.Qt.DropAction.CopyAction)
+        mime.setUrls(urls)
+        drag = G.QDrag(self)
+        drag.setMimeData(mime)
+        drag.exec(C.Qt.DropAction.CopyAction | C.Qt.DropAction.MoveAction, C.Qt.DropAction.CopyAction)
+
+    def dragEnterEvent(self, event):
+        if isinstance(event.source(), DragList) and event.mimeData().hasUrls():
+            event.setDropAction(C.Qt.DropAction.MoveAction)
+            event.accept()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        pos = event.position().toPoint()
+        target = self.indexAt(pos)
+        self.drop_index = C.QPersistentModelIndex(target)
+        self.viewport().update()
+        if self._scroll_direction(pos):
+            if not self._drag_scroll.isActive():
+                self._drag_scroll.start()
+        else:
+            self._drag_scroll.stop()
+        if target.isValid():
+            self.dragEnterEvent(event)
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event):
+        self._drag_scroll.stop()
+        self.drop_index = C.QPersistentModelIndex()
+        self.viewport().update()
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event):
+        self._drag_scroll.stop()
+        self.drop_index = C.QPersistentModelIndex()
+        self.viewport().update()
+        item = self.itemAt(event.position().toPoint())
+        if item is None or not isinstance(event.source(), DragList) or not event.mimeData().hasUrls():
+            event.ignore()
+            return
+        paths = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
+        folder = Path(item.data(C.Qt.ItemDataRole.UserRole))
+        event.setDropAction(C.Qt.DropAction.MoveAction)
+        event.accept()
+        # Let the source view finish Qt's drag handling before repopulating either list.
+        C.QTimer.singleShot(0, self, lambda: self.pathsDropped.emit(paths, folder))
+
+    def _scroll_direction(self, pos):
+        if not self.viewport().rect().contains(pos):
+            return 0
+        if pos.y() < self.autoScrollMargin():
+            return -1
+        return int(pos.y() >= self.viewport().height() - self.autoScrollMargin())
+
+    def _scroll_during_drag(self):
+        pos = self.viewport().mapFromGlobal(G.QCursor.pos())
+        direction = self._scroll_direction(pos)
+        if not direction:
+            self._drag_scroll.stop()
+            return
+        bar = self.verticalScrollBar()
+        row_step = max(1, self.sizeHintForRow(0) + 2 * self.spacing())
+        bar.setValue(bar.value() + direction * row_step)
+        self.drop_index = C.QPersistentModelIndex(self.indexAt(pos))
+        self.viewport().update()
 
 
 class TrimSeekBar(W.QWidget):
@@ -786,13 +1049,16 @@ class TrimSeekBar(W.QWidget):
     def setRange(self, mn, mx):
         self._min = int(mn)
         self._max = max(int(mx), int(mn))
+        if self._max == self._min:
+            self._drag = None
+            self._down = False
         self._value = max(self._min, min(self._value, self._max))
         self._low = max(self._min, min(self._low, self._max))
         self._high = max(self._low, min(self._high, self._max))
         self.update()
 
     def setValue(self, v):
-        v = max(self._min, min(int(v), self._max))
+        v = max(self._low, min(int(v), self._high))
         if v == self._value:
             return
         self._value = v
@@ -919,6 +1185,8 @@ class TrimSeekBar(W.QWidget):
         p.setPen(C.Qt.PenStyle.NoPen)
         p.setBrush(self.palette().color(G.QPalette.ColorRole.Mid))
         p.drawRoundedRect(g, 3, 3)
+        if not self.isEnabled():
+            return
         if hx > lx:
             p.setBrush(G.QColor('#8255e7'))
             p.drawRoundedRect(C.QRectF(lx, g.top(), hx - lx, g.height()), 3, 3)
@@ -1011,6 +1279,8 @@ class VideoViewport(W.QGraphicsView):
     layoutChanged = C.Signal()
 
     def __init__(self, parent=None):
+        from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
+
         super().__init__(parent)
         self.video = QGraphicsVideoItem()
         self.video.setAspectRatioMode(C.Qt.AspectRatioMode.KeepAspectRatio)
@@ -1073,7 +1343,7 @@ class VideoViewport(W.QGraphicsView):
         self._layout_video()
 
     def _clamp(self):
-        size = self.parentWidget().contentsRect().size()
+        size = self.viewport().size()
         max_x = max(0, int(size.width() * (self.zoom - 1) / 2))
         max_y = max(0, int(size.height() * (self.zoom - 1) / 2))
         self.offset = C.QPoint(max(-max_x, min(max_x, self.offset.x())),
@@ -1335,11 +1605,167 @@ class CropOverlay(W.QWidget):
 
 
 class StillFrameBus(C.QObject):
-    ready = C.Signal(int, bytes, str)
+    ready = C.Signal(int, object, str)  # token, QImage | None, error text
+
+
+class FirstFrameCache:
+    """JPEG cache of first frames, keyed by path + size + mtime.
+
+    A cache hit costs one small file read (~10-30 ms) instead of an FFmpeg
+    process. Editing/trimming a clip changes size/mtime, so stale frames are
+    never shown. Full resolution is kept on purpose: the crop overlay takes
+    its native size from the image."""
+    MAX_FILES = 300
+
+    def __init__(self, folder=None):
+        self.folder = Path(folder) if folder else Path(tempfile.gettempdir()) / 'cliptool_first_frames'
+
+    def _file(self, path):
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        raw = f'{os.path.normcase(str(path))}|{st.st_size}|{st.st_mtime_ns}'
+        digest = hashlib.sha1(raw.encode('utf-8', 'surrogatepass')).hexdigest()[:24]
+        return self.folder / f'{digest}.jpg'
+
+    def has(self, path):
+        f = self._file(path)
+        return f is not None and f.is_file()
+
+    def load(self, path):
+        f = self._file(path)
+        if f is None or not f.is_file():
+            return None
+        image = G.QImage(str(f))
+        return None if image.isNull() else image
+
+    def store(self, path, image):
+        f = self._file(path)
+        if f is None or image is None or image.isNull():
+            return
+        try:
+            self.folder.mkdir(parents=True, exist_ok=True)
+            tmp = f.with_name(f.stem + f'.{threading.get_ident()}.tmp')
+            if image.save(str(tmp), 'JPG', 90):
+                os.replace(tmp, f)
+            else:
+                tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def prune(self):
+        try:
+            files = sorted(self.folder.glob('*.jpg'), key=lambda p: p.stat().st_mtime, reverse=True)
+            for old in files[self.MAX_FILES:]:
+                old.unlink(missing_ok=True)
+            for tmp in self.folder.glob('*.tmp'):
+                if time.time() - tmp.stat().st_mtime > 60:
+                    tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def grab_first_frame(ffmpeg, path, process, flags):
+    """First video frame as QImage via one FFmpeg process, through a pipe.
+
+    Returns (image | None, error text). PPM is uncompressed, so there is no PNG
+    encode/decode, no temp folder and no file round-trip."""
+    cmd = [
+        ffmpeg, '-hide_banner', '-loglevel', 'error', '-threads', '1', '-i', str(path),
+        '-map', '0:v:0', '-frames:v', '1', '-an', '-sn',
+        '-f', 'image2pipe', '-vcodec', 'ppm', '-'
+    ]
+    result = process.run(cmd, flags)
+    if result is None:
+        return None, ''
+    returncode, stdout, stderr = result
+    if returncode == 0 and stdout:
+        image = G.QImage.fromData(stdout)
+        if not image.isNull():
+            return image, ''
+    detail = stderr.decode('utf-8', errors='replace').strip()
+    return None, (detail.splitlines()[-1] if detail else f'FFmpeg завершился с кодом {returncode}')
+
+
+class StillFrameProcess:
+    """One cancellable FFmpeg job owned by the active preview."""
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._cancelled = False
+        self._process = None
+
+    @property
+    def cancelled(self):
+        return self._cancelled
+
+    def cancel(self):
+        with self._lock:
+            self._cancelled = True
+            if self._process is not None:
+                self._kill(self._process)
+
+    @staticmethod
+    def _kill(process):
+        try:
+            process.kill()
+        except OSError:
+            pass  # The process may already have exited.
+
+    def run(self, cmd, flags):
+        with self._lock:
+            if self._cancelled:
+                return None
+        with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, creationflags=flags) as process:
+            with self._lock:
+                self._process = process
+                if self._cancelled:
+                    self._kill(process)
+            try:
+                stdout, stderr = process.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                self._kill(process)
+                process.communicate()
+                raise
+            finally:
+                with self._lock:
+                    self._process = None
+        return process.returncode, stdout, stderr
 
 
 class TrimJobBus(C.QObject):
     finished = C.Signal(bool, str, str, str)  # success, output path, error text, pending replacement
+
+
+def warning_pixmap(size=24, device_pixel_ratio=1.0):
+    pixels = round(size * device_pixel_ratio)
+    pixmap = G.QPixmap(pixels, pixels)
+    pixmap.setDevicePixelRatio(device_pixel_ratio)
+    pixmap.fill(C.Qt.GlobalColor.transparent)
+    painter = G.QPainter(pixmap)
+    painter.setRenderHint(G.QPainter.RenderHint.Antialiasing)
+    painter.scale(size / 24, size / 24)
+    painter.setPen(C.Qt.PenStyle.NoPen)
+    painter.setBrush(G.QColor('#dc3e59'))
+    painter.drawEllipse(C.QRectF(1, 1, 22, 22))
+    painter.setBrush(G.QColor('#ffffff'))
+    painter.drawRoundedRect(C.QRectF(10.75, 5.75, 2.5, 8), 1.25, 1.25)
+    painter.drawEllipse(C.QRectF(10.5, 15.75, 3, 3))
+    painter.end()
+    return pixmap
+
+
+def set_warning_icon(dialog):
+    if hasattr(dialog, 'setOption'):
+        dialog.setOption(W.QMessageBox.Option.DontUseNativeDialog)
+    dialog.setIconPixmap(warning_pixmap(device_pixel_ratio=dialog.devicePixelRatioF()))
+
+
+def show_warning(parent, title, text, *, icon=W.QMessageBox.Icon.Warning):
+    dialog = W.QMessageBox(icon, title, text, W.QMessageBox.StandardButton.Ok, parent)
+    set_warning_icon(dialog)
+    return dialog.exec()
 
 
 def make_close_icon(color="#ffffff", size=18):
@@ -1416,9 +1842,27 @@ def make_playback_icon(paused=False, color="#ffffff", size=22):
 
 class Library(W.QWidget):
     def __init__(self, owner):
+        from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
+
         super().__init__()
         self.setObjectName('library')
         self.owner = owner
+        self._closed = False
+        self._preview_process = None
+        self._preview_process_token = None
+        self._preview_jobs = 0  # running first-frame threads (cancelled ones included)
+        self._preview_pending = None
+        self._frame_cache = FirstFrameCache()
+        self._prefetch_process = None
+        threading.Thread(target=self._frame_cache.prune, name='ClipTool-frame-cache', daemon=True).start()
+        self._preview_timer = C.QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.setInterval(30)  # debounce for held arrow keys; cached frames skip it
+        self._preview_timer.timeout.connect(self._start_pending_preview)
+        self._prefetch_timer = C.QTimer(self)
+        self._prefetch_timer.setSingleShot(True)
+        self._prefetch_timer.setInterval(400)
+        self._prefetch_timer.timeout.connect(self._run_prefetch)
         self._selection_token = 0
         self._trim_in_progress = False
         self._trim_job_bus = TrimJobBus(self)
@@ -1427,7 +1871,12 @@ class Library(W.QWidget):
         self._still_frame_bus.ready.connect(self._still_frame_ready)
         self.setWindowTitle('ClipTool — Библиотека')
         self.resize(1180, 760)
+        geometry, mode, volume = owner.library_state
+        if geometry:
+            self.restoreGeometry(geometry)
         self.path = None
+        self._active_list = None
+        self._open_folder = None
         self._resume_after_seek = False
         self._large_editor = False
         self._saved_split_sizes = None
@@ -1491,9 +1940,8 @@ class Library(W.QWidget):
         folders_title.setProperty('themeRole', 'muted')
         ll.addWidget(folders_title)
         self.folders = DragList()
-        self.folders.setSelectionMode(W.QAbstractItemView.SelectionMode.SingleSelection)
-        self.folders.setSelectionBehavior(W.QAbstractItemView.SelectionBehavior.SelectItems)
-        self.folders.setDragEnabled(True)
+        self.folders.setAcceptDrops(True)
+        self.folders.viewport().setAcceptDrops(True)
         ll.addWidget(self.folders, 1)
         split.addWidget(left)
         self.left_panel = left
@@ -1507,9 +1955,7 @@ class Library(W.QWidget):
         files_title.setProperty('themeRole', 'muted')
         ml.addWidget(files_title)
         self.files = DragList()
-        self.files.setSelectionMode(W.QAbstractItemView.SelectionMode.SingleSelection)
-        self.files.setSelectionBehavior(W.QAbstractItemView.SelectionBehavior.SelectItems)
-        self.files.setDragEnabled(True)
+        self._active_list = self.files
         ml.addWidget(self.files, 1)
         split.addWidget(mid)
         self.middle_panel = mid
@@ -1529,7 +1975,9 @@ class Library(W.QWidget):
         self.video_host.setObjectName('videoHostCard')
         self.video_host.setMinimumSize(420, 240)
         video_layout = W.QVBoxLayout(self.video_host)
-        video_layout.setContentsMargins(0, 0, 0, 0)
+        # Leave room for crop handles even when the image fills one axis.
+        inset = CropOverlay.HANDLE // 2 + 2
+        video_layout.setContentsMargins(inset, inset, inset, inset)
         # Still preview and moving video are separate pages. This avoids drawing
         # a QLabel over the native Windows video surface (which can freeze video).
         self.video_stack = W.QStackedWidget(self.video_host)
@@ -1552,16 +2000,18 @@ class Library(W.QWidget):
         self.crop_overlay.panRequested.connect(self.video_viewport.pan)
         self.crop_overlay.wheel_forward = self.video_viewport.wheelEvent
         self.video_host.installEventFilter(self)
+        self.preview_layer.installEventFilter(self)
         self.video_viewport.layoutChanged.connect(self._update_crop_rect)
         self.video_stack.currentChanged.connect(self._update_crop_rect)
 
         self.player = QMediaPlayer(self)
         self.audio = QAudioOutput(self)
-        self.audio.setVolume(.7)
+        self.audio.setVolume(volume / 100)
         self.player.setAudioOutput(self.audio)
         # The video item owns the actual playback surface; the still PNG is shown
         # only when the preview page is selected, never as an overlay.
         self.player.setVideoOutput(self.video_widget)
+        self.video_widget.videoSink().videoFrameChanged.connect(self._receive_preview_frame)
         self.player.positionChanged.connect(self._position_changed)
         self.player.durationChanged.connect(self.duration)
         self.player.mediaStatusChanged.connect(self._media_status)
@@ -1613,12 +2063,12 @@ class Library(W.QWidget):
         ctrl.addWidget(self.trim_info, 1)
         vol = W.QSlider(C.Qt.Orientation.Horizontal)
         vol.setRange(0, 100)
-        vol.setValue(70)
+        vol.setValue(volume)
         vol.valueChanged.connect(lambda n: self.audio.setVolume(n / 100))
         ctrl.addWidget(W.QLabel('Громкость'))
         vol.setFixedWidth(110)
         ctrl.addWidget(vol)
-        volume_label = W.QLabel('70%')
+        volume_label = W.QLabel(f'{volume}%')
         volume_label.setFixedWidth(42)
         vol.valueChanged.connect(lambda n: volume_label.setText(f'{n}%'))
         ctrl.addWidget(volume_label)
@@ -1647,20 +2097,24 @@ class Library(W.QWidget):
         trim_layout.addLayout(form)
 
         row = W.QHBoxLayout()
+        row.setSpacing(6)
         trim_layout.addLayout(row)
         self.save_button = W.QPushButton('Сохранить')
-        self.save_button.setProperty('accent', True)
         self.save_button.setToolTip('Применить обрезку к текущему файлу, сохранив его имя')
         self.save_button.clicked.connect(lambda: self.trim_clip(replace_original=True))
         row.addWidget(self.save_button)
         self.copy_button = W.QPushButton('Сохранить как новое')
-        self.copy_button.setObjectName('copyClip')
         self.copy_button.setToolTip('Создать копию с выбранной длиной, областью кадра и именем')
         self.copy_button.clicked.connect(self.trim_clip)
         row.addWidget(self.copy_button)
         self.rename_button = W.QPushButton('Переименовать')
         self.rename_button.clicked.connect(self.rename)
         row.addWidget(self.rename_button)
+        self.delete_button = W.QPushButton('Удалить')
+        self.delete_button.clicked.connect(self._delete_current)
+        row.addWidget(self.delete_button)
+        for button in (self.save_button, self.copy_button, self.rename_button, self.delete_button):
+            button.setProperty('libraryAction', True)
 
         rl.addWidget(trim_box)
         split.addWidget(right)
@@ -1670,9 +2124,17 @@ class Library(W.QWidget):
             handle.setEnabled(False)
             handle.setCursor(C.Qt.CursorShape.ArrowCursor)
 
+        self.mode.setCurrentIndex(mode)
         self.mode.currentIndexChanged.connect(self.refresh)
-        self.folders.currentItemChanged.connect(self.load_files)
-        self.files.currentItemChanged.connect(self.select)
+        self.folders.currentItemChanged.connect(self._sync_folder)
+        self.folders.itemSelectionChanged.connect(self._sync_folder)
+        self.files.currentItemChanged.connect(self._sync_clip)
+        self.files.itemSelectionChanged.connect(self._sync_clip)
+        self.folders.pathsDropped.connect(self._move_paths)
+        for view in (self.folders, self.files):
+            view.deleteRequested.connect(self._delete_item)
+            view.focused.connect(lambda view=view: self._activate_list(view))
+            view.itemPressed.connect(lambda _, view=view: self._activate_list(view))
         self.folders.itemDoubleClicked.connect(self.reveal_folder)
         self.files.itemDoubleClicked.connect(self.reveal_file)
         W.QApplication.instance().installEventFilter(self)
@@ -1687,6 +2149,8 @@ class Library(W.QWidget):
             self.crop_overlay.setGeometry(self.video_host.rect())
             self._update_crop_rect()
             return False
+        if obj is self.preview_layer and event.type() == C.QEvent.Type.Resize:
+            self._update_crop_rect()
         if (event.type() in (C.QEvent.Type.KeyPress, C.QEvent.Type.ShortcutOverride)
                 and isinstance(obj, W.QWidget) and obj.window() == self
                 and event.key() == C.Qt.Key.Key_Space
@@ -1703,7 +2167,9 @@ class Library(W.QWidget):
         return super().eventFilter(obj, event)
 
     def _play_state_changed(self, state):
-        playing = state == QMediaPlayer.PlaybackState.PlayingState
+        if self._priming_first_frame:
+            return
+        playing = state == self.player.PlaybackState.PlayingState
         self.play_button.setIcon(make_playback_icon(playing))
         self.play_button.setToolTip('Пауза' if playing else 'Воспроизвести')
         if playing:
@@ -1730,7 +2196,7 @@ class Library(W.QWidget):
             self._last_applied_seek_position = pos
 
     def _begin_seek(self):
-        self._resume_after_seek = self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        self._resume_after_seek = self.player.playbackState() == self.player.PlaybackState.PlayingState
         self.player.pause()
         self._show_frame_preview()
         self._pending_seek_position = self.seek.value()
@@ -1764,7 +2230,7 @@ class Library(W.QWidget):
 
     def _begin_trim_preview(self, ms):
         # Крутим палочку обрезки: пауза и показ кадра под ней. Шарик перемотки не двигается.
-        self._resume_after_seek = self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        self._resume_after_seek = self.player.playbackState() == self.player.PlaybackState.PlayingState
         self.player.pause()
         self._show_frame_preview()
         self._pending_seek_position = int(ms)
@@ -1789,12 +2255,24 @@ class Library(W.QWidget):
             self._show_frame_preview()
         self._resume_after_seek = False
 
+    def _stop_preview_priming(self):
+        self._prime_timeout.stop()
+        self.player.pause()
+        self._priming_first_frame = False
+        self.audio.setMuted(False)
+
     def _prime_frame_timeout(self):
         if self._priming_first_frame:
-            self._priming_first_frame = False
-            self.audio.setMuted(False)
-            self.player.pause()
+            self._stop_preview_priming()
             self.owner.bus.event.emit('status', 'Не удалось получить первый кадр видео. Попробуйте воспроизвести клип.')
+
+    def _receive_preview_frame(self, frame):
+        if not self._priming_first_frame or self._closed or self.path is None or not frame.isValid():
+            return
+        image = frame.toImage()
+        if not image.isNull():
+            self._stop_preview_priming()
+            self._set_preview_image(image)
 
     def _update_crop_rect(self):
         showing_preview = self.video_stack.currentWidget() is self.preview_layer
@@ -1844,48 +2322,182 @@ class Library(W.QWidget):
             self.split.setSizes(self._saved_split_sizes)
         C.QTimer.singleShot(0, self._update_crop_rect)
 
-    def refresh(self, *_):
-        self._seek_timer.stop()
-        self._prime_timeout.stop()
-        self._priming_first_frame = False
-        self._preview_has_frame = False
-        self._has_started_playback = False
-        self.preview_layer.set_image(G.QImage())
-        self.video_stack.setCurrentWidget(self.preview_layer)
-        self.audio.setMuted(False)
-        self.player.stop()
-        self.player.setSource(C.QUrl())
-        self.path = None
-        self.files.clear()
-        self.folders.clear()
-        base = rec.recordings_dir(self.owner.cfg) if self.mode.currentIndex() else Path(self.owner.cfg['save_dir'])
-        try:
-            for p in sorted(base.iterdir()):
-                if p.is_dir() and (self.mode.currentIndex() or p.resolve() != rec.recordings_dir(self.owner.cfg).resolve()):
-                    i = W.QListWidgetItem(p.name)
-                    i.setData(C.Qt.ItemDataRole.UserRole, str(p))
-                    self.folders.addItem(i)
-            if any(base.glob('*.mp4')):
-                i = W.QListWidgetItem('Основная папка')
-                i.setData(C.Qt.ItemDataRole.UserRole, str(base))
-                self.folders.addItem(i)
-        except OSError:
-            pass
-        if self.folders.count():
-            self.folders.setCurrentRow(0)
+    def refresh(self, *_, folder=None):
+        recordings = rec.recordings_dir(self.owner.cfg).resolve()
+        base = recordings if self.mode.currentIndex() else Path(self.owner.cfg['save_dir']).resolve()
+        self._open_folder = None
+        self.select(None)
+        with C.QSignalBlocker(self.folders):
+            self.folders.clear()
+            preferred = None
+            for directory, subdirs, _ in os.walk(base):
+                parent = Path(directory)
+                descendants = []
+                for name in sorted(subdirs, key=str.casefold):
+                    path = parent / name
+                    try:
+                        attributes = getattr(path.lstat(), 'st_file_attributes', 0)
+                        link = path.is_symlink() or bool(attributes & FILE_ATTRIBUTE_REPARSE_POINT)
+                        if not self.mode.currentIndex() and (path.resolve() if link else path) == recordings:
+                            continue
+                    except (OSError, RuntimeError):
+                        continue
+                    item = W.QListWidgetItem(str(path.relative_to(base)))
+                    item.setData(C.Qt.ItemDataRole.UserRole, str(path))
+                    self.folders.addItem(item)
+                    if path == folder:
+                        preferred = item
+                    # Keep aliases available without recursing through them.
+                    if not link:
+                        descendants.append(name)
+                subdirs[:] = descendants
+            try:
+                has_root_videos = any(path.is_file() for path in base.glob('*.mp4'))
+            except OSError:
+                has_root_videos = False
+            if has_root_videos:
+                item = W.QListWidgetItem('Основная папка')
+                item.setData(C.Qt.ItemDataRole.UserRole, str(base))
+                item.setData(ROOT_FOLDER_ROLE, True)
+                self.folders.addItem(item)
+                if base == folder:
+                    preferred = item
+            self.folders.setCurrentItem(preferred or self.folders.item(0))
+        self.load_files(self.folders.currentItem())
 
     def load_files(self, item, *_):
-        self.files.clear()
-        if item:
-            folder = Path(item.data(C.Qt.ItemDataRole.UserRole))
-            for modified, p in recent_mp4_files(folder):
-                i = W.QListWidgetItem(p.stem)
-                i.setData(C.Qt.ItemDataRole.UserRole, str(p))
-                stamp = datetime.fromtimestamp(modified / 1e9).strftime('%d.%m.%Y %H:%M:%S')
-                i.setToolTip(f'{p.name}\nИзменён: {stamp}')
-                self.files.addItem(i)
-        if self.files.count():
+        self._open_folder = self._item_path(item)
+        with C.QSignalBlocker(self.files):
+            self.files.clear()
+            if self._open_folder:
+                for _, path in recent_mp4_files(self._open_folder):
+                    clip = W.QListWidgetItem(path.stem)
+                    clip.setData(C.Qt.ItemDataRole.UserRole, str(path))
+                    self.files.addItem(clip)
             self.files.setCurrentRow(0)
+        self.select(self.files.currentItem())
+        self._update_actions()
+
+    @staticmethod
+    def _item_path(item):
+        return Path(item.data(C.Qt.ItemDataRole.UserRole)) if item is not None else None
+
+    @staticmethod
+    def _selected_item(view):
+        current = view.currentItem()
+        if current and current.isSelected():
+            return current
+        return next(iter(view.selectedItems()), None)
+
+    def _sync_folder(self, *_):
+        item = self._selected_item(self.folders)
+        if self._item_path(item) != self._open_folder:
+            self.load_files(item)
+        else:
+            self._update_actions()
+
+    def _sync_clip(self, *_):
+        item = self._selected_item(self.files) if len(self.files.selectedItems()) == 1 else None
+        if self._item_path(item) != self.path:
+            self.select(item)
+        self._update_actions()
+
+    def _activate_list(self, view):
+        self._active_list = view
+        self._update_actions()
+
+    def _update_actions(self):
+        for button in (self.save_button, self.copy_button, self.rename_button):
+            button.setEnabled(self.path is not None and not self._trim_in_progress)
+        item = self._delete_target()
+        self.delete_button.setEnabled(item is not None and not self._trim_in_progress)
+        self.delete_button.setAccessibleDescription(
+            f'Удалить «{item.text()}»' if item else 'Выберите один клип или папку')
+
+    def _delete_target(self):
+        selected = self._active_list.selectedItems()
+        return selected[0] if len(selected) == 1 and not selected[0].data(ROOT_FOLDER_ROLE) else None
+
+    def _delete_current(self):
+        self._delete_item(self._delete_target())
+
+    def _delete_item(self, item):
+        if item is None or item.data(ROOT_FOLDER_ROLE) or self._trim_in_progress:
+            return
+        path = self._item_path(item)
+        is_folder = item.listWidget() is self.folders
+        if is_folder:
+            yes = W.QMessageBox.StandardButton.Yes
+            no = W.QMessageBox.StandardButton.No
+            dialog = W.QMessageBox(W.QMessageBox.Icon.Question, 'Удаление папки',
+                                   'Вы точно хотите удалить целую папку?', yes | no, self)
+            set_warning_icon(dialog)
+            dialog.setInformativeText(path.name)
+            dialog.button(yes).setText('Да')
+            dialog.button(no).setText('Нет')
+            dialog.setDefaultButton(no)
+            dialog.setEscapeButton(no)
+            if dialog.exec() != yes or self._trim_in_progress:
+                return
+
+        if self.path and (self.path == path or (is_folder and path in self.path.parents)):
+            self.select(None)
+        entry = C.QFile(str(path))
+        if not entry.moveToTrash():
+            self._sync_clip()
+            show_warning(self, 'ClipTool', f'Не удалось переместить «{path.name}» в корзину: {entry.errorString()}')
+            return
+        if is_folder:
+            folder = self._open_folder
+            if folder and (folder == path or path in folder.parents):
+                folder = path.parent
+            self.refresh(folder=folder)
+        else:
+            self.load_files(self.folders.currentItem())
+
+    def _move_paths(self, paths, folder):
+        if self._trim_in_progress:
+            show_warning(self, 'ClipTool', 'Дождитесь сохранения клипа перед переносом.')
+            return
+        selected = set(paths)
+        # Moving a parent directory carries along any of its selected subfolders.
+        sources = [path for path in dict.fromkeys(paths)
+                   if selected.isdisjoint(path.parents) and path.parent != folder]
+        errors = []
+        destinations = set()
+        resolved_folder = folder.resolve()
+        for path in sources:
+            destination = folder / path.name
+            if path == resolved_folder or path in resolved_folder.parents:
+                errors.append(f'{path.name} — папку нельзя перенести в неё же или в её подпапку.')
+            elif destination in destinations or os.path.lexists(destination):
+                errors.append(f'{path.name} — в папке назначения уже есть такой объект.')
+            destinations.add(destination)
+        if not folder.is_dir():
+            errors.append('Папка назначения больше не существует.')
+        if errors:
+            show_warning(self, 'Перенос', '\n'.join(errors))
+            return
+        if not sources:
+            return
+        if self.path and any(self.path == path or path in self.path.parents for path in sources):
+            self.select(None)
+        moved = False
+        for path in sources:
+            try:
+                destination = folder / path.name
+                if os.path.lexists(destination):
+                    raise FileExistsError('В папке назначения уже есть такой объект.')
+                path.rename(destination)
+                moved = True
+            except OSError as exc:
+                errors.append(f'{path.name} — {exc.strerror or exc}')
+        if moved:
+            self.refresh(folder=folder)
+        else:
+            self._sync_clip()
+        if errors:
+            show_warning(self, 'Не удалось перенести', '\n'.join(errors))
 
     def reveal_folder(self, item, *_):
         path = item.data(C.Qt.ItemDataRole.UserRole)
@@ -1897,7 +2509,7 @@ class Library(W.QWidget):
                 raise FileNotFoundError('Этой папки уже нет на месте.')
             os.startfile(str(folder.resolve()))
         except OSError as e:
-            W.QMessageBox.warning(self, 'ClipTool', f'Не удалось открыть проводник: {e}')
+            show_warning(self, 'ClipTool', f'Не удалось открыть проводник: {e}')
 
     def reveal_file(self, item, *_):
         path = item.data(C.Qt.ItemDataRole.UserRole)
@@ -1909,32 +2521,43 @@ class Library(W.QWidget):
                 raise FileNotFoundError('Этого файла уже нет на месте.')
             core.subprocess.Popen(f'explorer.exe /select,"{file.resolve()}"')
         except OSError as e:
-            W.QMessageBox.warning(self, 'ClipTool', f'Не удалось открыть проводник: {e}')
+            show_warning(self, 'ClipTool', f'Не удалось открыть проводник: {e}')
 
     def select(self, item, *_):
         # Selecting a file must never start playback. Get a single still frame
         # independently with FFmpeg, while keeping QMediaPlayer paused for scrubbing.
         self._selection_token += 1
-        token = self._selection_token
+        self._preview_pending = None
+        self._preview_timer.stop()
+        self._stop_prefetch()
+        if self._preview_process is not None:
+            self._preview_process.cancel()
         self._seek_timer.stop()
         self._prime_timeout.stop()
         self._priming_first_frame = False
         self._resume_after_seek = False
         self._preview_has_frame = False
         self._has_started_playback = False
+        self.path = None
+        self._pending_seek_position = 0
+        self._last_applied_seek_position = -1
+        self.duration(0)
         self.preview_layer.set_image(G.QImage())
         self.video_stack.setCurrentWidget(self.preview_layer)
         self.audio.setMuted(False)
         self.player.stop()
         self.player.setSource(C.QUrl())
-        self.path = None
         self.crop_overlay.native_size = C.QSizeF(0, 0)
         self.crop_overlay.sel = C.QRectF()
         self.crop_overlay.set_active(False)
+        has_clip = item is not None
+        self.play_button.setEnabled(has_clip)
+        self.full_button.setEnabled(has_clip)
+        self.name.setEnabled(has_clip)
         if not item:
             self.title.setText('Выберите видео')
             self.title.setToolTip('')
-            self.time_label.setText('0.0 / 0.0 сек')
+            self.name.clear()
             self.preview_layer.show()
             return
 
@@ -1943,53 +2566,117 @@ class Library(W.QWidget):
         self.title.setText(selected_path.name)
         self.title.setToolTip(selected_path.name)
         self.name.setText(selected_path.stem)
-        self._pending_seek_position = 0
-        self._last_applied_seek_position = -1
         self._position_changed(0)
         self.player.setSource(C.QUrl.fromLocalFile(str(selected_path)))
 
+        self._preview_pending = (self._selection_token, selected_path)
+        if self._frame_cache.has(selected_path):
+            self._start_pending_preview()
+        else:
+            self._preview_timer.start()
+
+    def _start_pending_preview(self):
+        # No waiting for the previous job: it was already cancelled in select(),
+        # and its late result is dropped by the token check.
+        if self._closed or self._preview_pending is None:
+            return
+        token, selected_path = self._preview_pending
+        self._preview_pending = None
+        process = StillFrameProcess()
+        self._preview_process = process
+        self._preview_process_token = token
+        self._preview_jobs += 1
+        ffmpeg = self.owner.ffmpeg
+        flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)  # the user is waiting: normal priority
+        result_signal = self._still_frame_bus.ready
+        cache = self._frame_cache
+
         def decode_first_frame():
-            # Write a still frame to a real file instead of piping PNG data through
-            # stdout. This is more reliable with Windows FFmpeg builds and Unicode paths.
-            tmp_path = Path(tempfile.gettempdir()) / f'cliptool_preview_{os.getpid()}_{token}.png'
-            payload = b''
-            error = ''
+            image, error = None, ''
             try:
-                cmd = [
-                    self.owner.ffmpeg, '-hide_banner', '-loglevel', 'error', '-y',
-                    '-i', str(selected_path), '-map', '0:v:0', '-frames:v', '1',
-                    '-an', '-sn', '-f', 'image2', '-vcodec', 'png', str(tmp_path)
-                ]
-                result = subprocess.run(
-                    cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                    timeout=30, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-                )
-                if result.returncode == 0 and tmp_path.is_file() and tmp_path.stat().st_size > 0:
-                    payload = tmp_path.read_bytes()
-                else:
-                    raw_error = result.stderr.decode('utf-8', errors='replace') if isinstance(result.stderr, bytes) else str(result.stderr or '')
-                    error = raw_error.strip().splitlines()[-1] if raw_error.strip() else f'FFmpeg завершился с кодом {result.returncode}'
+                image = cache.load(selected_path)
+                if image is None:
+                    image, error = grab_first_frame(ffmpeg, selected_path, process, flags)
+                    if image is not None and not process.cancelled:
+                        cache.store(selected_path, image)
             except Exception as exc:
-                error = str(exc)
-            finally:
-                try:
-                    tmp_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            self._still_frame_bus.ready.emit(token, payload, error)
+                image, error = None, str(exc)
+            result_signal.emit(token, image, error)
 
         threading.Thread(target=decode_first_frame, name='ClipTool-first-frame', daemon=True).start()
 
-    def _still_frame_ready(self, token, payload, error=''):
+    def _still_frame_ready(self, token, image, error=''):
+        self._preview_jobs = max(0, self._preview_jobs - 1)
+        if token == self._preview_process_token:
+            self._preview_process = None
+        if self._closed:
+            self._release_if_closed()
+            return
         if token != self._selection_token or self.path is None:
             return
-        image = G.QImage.fromData(payload) if payload else G.QImage()
-        if image.isNull():
+        if image is None or image.isNull():
             message = 'Не удалось получить первый кадр выбранного видео.'
             if error:
                 message += ' ' + error
             self.owner.bus.event.emit('status', message)
+            if (not self._has_started_playback and not self._pending_seek_position
+                    and self.player.mediaStatus() != self.player.MediaStatus.InvalidMedia):
+                # If external decoding failed, let the existing player decode
+                # just one muted frame without starting normal playback.
+                self.audio.setMuted(True)
+                self._priming_first_frame = True
+                self._prime_timeout.start()
+                self.player.play()
             return
+        self._set_preview_image(image)
+        self._prefetch_timer.start()
+
+    def _stop_prefetch(self):
+        self._prefetch_timer.stop()
+        if self._prefetch_process is not None:
+            self._prefetch_process.cancel()
+            self._prefetch_process = None
+
+    def _run_prefetch(self):
+        """Warm the cache for the clips next to the selected one (low priority, one at a time)."""
+        if self._closed or self.path is None or self._trim_in_progress:
+            return
+        if self.player.playbackState() == self.player.PlaybackState.PlayingState:
+            return
+        row = self.files.currentRow()
+        if row < 0:
+            return
+        paths = []
+        for offset in (1, -1, 2, -2, 3):
+            item = self.files.item(row + offset) if 0 <= row + offset < self.files.count() else None
+            if item is not None:
+                path = Path(item.data(C.Qt.ItemDataRole.UserRole))
+                if not self._frame_cache.has(path):
+                    paths.append(path)
+        if not paths:
+            return
+        self._stop_prefetch()
+        process = StillFrameProcess()
+        self._prefetch_process = process
+        ffmpeg = self.owner.ffmpeg
+        flags = (getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                 | getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0))
+        cache = self._frame_cache
+
+        def work():
+            for path in paths:
+                if process.cancelled:
+                    return
+                try:
+                    image, _ = grab_first_frame(ffmpeg, path, process, flags)
+                    if image is not None and not process.cancelled:
+                        cache.store(path, image)
+                except Exception:
+                    return
+
+        threading.Thread(target=work, name='ClipTool-prefetch', daemon=True).start()
+
+    def _set_preview_image(self, image):
         self.preview_layer.set_image(image)
         self._preview_has_frame = True
         self.crop_overlay.set_native_size(image.width(), image.height())
@@ -1999,9 +2686,9 @@ class Library(W.QWidget):
             self.video_stack.setCurrentWidget(self.preview_layer)
 
     def _media_status(self, status):
-        if status == QMediaPlayer.MediaStatus.InvalidMedia:
+        if status == self.player.MediaStatus.InvalidMedia:
             self.owner.bus.event.emit('error', 'Не удалось открыть этот видеофайл. Возможно, MP4 ещё не завершён или повреждён.')
-        elif status in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
+        elif status in (self.player.MediaStatus.LoadedMedia, self.player.MediaStatus.BufferedMedia):
             # A seek requested during media loading is applied as soon as Qt reports
             # the file ready/seekable. Do not start playback as a side effect.
             if self._pending_seek_position and self.player.isSeekable():
@@ -2009,7 +2696,7 @@ class Library(W.QWidget):
         # Deliberately do not call play() here. Loading a selected item is preview-only.
 
     def _position_changed(self, pos):
-        if self.seek.isSliderDown():
+        if self.path is None or self.seek.isSliderDown():
             return
         with C.QSignalBlocker(self.seek):
             self.seek.setValue(pos)
@@ -2026,15 +2713,18 @@ class Library(W.QWidget):
         self.time_label.setFixedWidth(width)
 
     def duration(self, n):
+        n = max(0, n) if self.path is not None else 0
         self._reserve_time_label(n)
         with C.QSignalBlocker(self.seek):
             self.seek.setRange(0, n)
-        self.seek.setValues(0, n)
+            self.seek.setValues(0, n)
+        self.seek.setEnabled(n > 0)
+        self.time_label.setText(f'{self.seek.value()/1000:.1f} / {n/1000:.1f} сек')
         self._update_trim_labels(0, n)
 
     def _update_trim_labels(self, low_ms, high_ms):
         total = max(0, self.player.duration())
-        if low_ms <= 0 and high_ms >= total:
+        if self.path is None or (low_ms <= 0 and high_ms >= total):
             self.trim_info.setText('')
         else:
             self.trim_info.setText(f'Обрезка: {low_ms/1000:.2f} – {high_ms/1000:.2f} сек')
@@ -2043,9 +2733,11 @@ class Library(W.QWidget):
         self._update_trim_labels(low_ms, high_ms)
 
     def play(self):
-        if not self.path or self._priming_first_frame:
+        if not self.path:
             return
-        if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+        if self._priming_first_frame:
+            self._stop_preview_priming()
+        if self.player.playbackState() == self.player.PlaybackState.PlayingState:
             self.player.pause()
             self._show_frame_preview()
             return
@@ -2053,15 +2745,15 @@ class Library(W.QWidget):
         self.audio.setMuted(False)
         duration = max(0, self.player.duration())
         pos = self.seek.value()
-        # Pressing Play at the end of a clip must replay it from the beginning.
-        if (self.player.mediaStatus() == QMediaPlayer.MediaStatus.EndOfMedia
-                or (duration > 0 and pos >= duration - 80)):
-            pos = 0
-            self._pending_seek_position = 0
+        # Replay from the selected trim start, not the original file start.
+        if (self.player.mediaStatus() == self.player.MediaStatus.EndOfMedia
+                or (duration > 0 and self.player.position() >= duration - 80)):
+            pos = self.seek.values()[0]
+            self._pending_seek_position = pos
             self._last_applied_seek_position = -1
             with C.QSignalBlocker(self.seek):
-                self.seek.setValue(0)
-            self.time_label.setText(f'0.0 / {duration/1000:.1f} сек')
+                self.seek.setValue(pos)
+            self.time_label.setText(f'{pos/1000:.1f} / {duration/1000:.1f} сек')
 
         if self.player.isSeekable():
             self.player.setPosition(pos)
@@ -2076,7 +2768,7 @@ class Library(W.QWidget):
         if out == self.path:
             return
         if out.exists():
-            return W.QMessageBox.warning(self, 'ClipTool', 'Файл уже существует')
+            return show_warning(self, 'ClipTool', 'Файл уже существует')
         self.player.stop()
         self.player.setSource(C.QUrl())
         try:
@@ -2088,7 +2780,7 @@ class Library(W.QWidget):
                 pass
             self.load_files(self.folders.currentItem())
         except OSError as e:
-            W.QMessageBox.warning(self, 'ClipTool', str(e))
+            show_warning(self, 'ClipTool', str(e))
 
     def _trim_job_finished(self, success, output_path, error_text, pending_replacement):
         """Release the Windows media handle before replacing the original."""
@@ -2113,14 +2805,14 @@ class Library(W.QWidget):
                     pass
 
         self._trim_in_progress = False
-        for button in (self.save_button, self.copy_button, self.rename_button):
-            button.setEnabled(True)
+        self._update_actions()
         if success:
             self.owner.bus.event.emit('trim_done', output_path)
         elif pending_replacement:
-            W.QMessageBox.warning(self, 'Обрезка клипа', error_text)
+            show_warning(self, 'Обрезка клипа', error_text)
         else:
             self.owner.bus.event.emit('error', error_text or 'Не удалось обработать видео.')
+        self._release_if_closed()
 
     def trim_clip(self, *, replace_original=False):
         if not self.path:
@@ -2130,12 +2822,12 @@ class Library(W.QWidget):
 
         src = Path(self.path)
         if not src.is_file():
-            W.QMessageBox.warning(self, 'Обрезка клипа', 'Исходный файл больше не существует.')
+            show_warning(self, 'Обрезка клипа', 'Исходный файл больше не существует.')
             return
 
         duration_ms = max(0, int(self.player.duration()))
         if duration_ms <= 0:
-            W.QMessageBox.warning(self, 'Обрезка клипа', 'Дождитесь загрузки длительности видео.')
+            show_warning(self, 'Обрезка клипа', 'Дождитесь загрузки длительности видео.')
             return
 
         low_ms, high_ms = self.seek.values()
@@ -2144,7 +2836,7 @@ class Library(W.QWidget):
         # Qt can report duration a few milliseconds differently from FFmpeg.
         time_changed = low_ms > 50 or high_ms < duration_ms - 50
         if time_changed and high_ms - low_ms < 300:
-            W.QMessageBox.warning(
+            show_warning(
                 self, 'Обрезка клипа',
                 'Выбранный отрезок короче 0,3 секунды. Раздвиньте временные маркеры.'
             )
@@ -2154,7 +2846,7 @@ class Library(W.QWidget):
         crop_available = native.width() >= 2 and native.height() >= 2
         crop_active = crop_available and not self.crop_overlay.is_full_frame()
         if not crop_available and not time_changed:
-            W.QMessageBox.warning(
+            show_warning(
                 self, 'Обрезка клипа',
                 'Дождитесь загрузки кадра или измените временные границы.'
             )
@@ -2168,12 +2860,12 @@ class Library(W.QWidget):
         name_changed = bool(safe_typed and safe_typed != src.stem)
         has_edit = time_changed or crop_active
         if replace_original and not has_edit:
-            W.QMessageBox.information(
+            show_warning(
                 self, 'Обрезка клипа', 'Передвиньте временные маркеры или рамку кадра.'
             )
             return
         if not has_edit and not name_changed:
-            W.QMessageBox.information(
+            show_warning(
                 self, 'Обрезка клипа',
                 'Ничего не изменено. Передвиньте временные маркеры или рамку кадра, '
                 'либо задайте новое имя копии.'
@@ -2185,10 +2877,10 @@ class Library(W.QWidget):
         elif name_changed:
             out = src.with_name(safe_typed + '.mp4')
             if out.resolve() == src.resolve():
-                W.QMessageBox.warning(self, 'Обрезка клипа', 'Укажите другое имя для копии.')
+                show_warning(self, 'Обрезка клипа', 'Укажите другое имя для копии.')
                 return
             if out.exists():
-                W.QMessageBox.warning(
+                show_warning(
                     self, 'Обрезка клипа',
                     'Файл с таким именем уже существует. Введите другое имя.'
                 )
@@ -2203,7 +2895,7 @@ class Library(W.QWidget):
         start_seconds = low_ms / 1000.0 if time_changed else 0.0
         duration_seconds = (high_ms - low_ms) / 1000.0 if time_changed else duration_ms / 1000.0
         if duration_seconds <= 0:
-            W.QMessageBox.warning(self, 'Обрезка клипа', 'Не удалось определить длительность выбранного фрагмента.')
+            show_warning(self, 'Обрезка клипа', 'Не удалось определить длительность выбранного фрагмента.')
             return
 
         # Create a unique temporary MP4 beside the destination. This keeps the final
@@ -2213,14 +2905,13 @@ class Library(W.QWidget):
             os.close(fd)
             tmp = Path(tmp_name)
         except OSError as exc:
-            W.QMessageBox.warning(self, 'Обрезка клипа', f'Не удалось подготовить временный файл: {exc}')
+            show_warning(self, 'Обрезка клипа', f'Не удалось подготовить временный файл: {exc}')
             return
 
         ffmpeg = self.owner.ffmpeg
         cfg = dict(self.owner.cfg)
         self._trim_in_progress = True
-        for button in (self.save_button, self.copy_button, self.rename_button):
-            button.setEnabled(False)
+        self._update_actions()
         status = 'Сохраняю обрезку…' if replace_original else 'Создаю копию клипа…'
         self.owner.bus.event.emit('status', status)
 
@@ -2281,17 +2972,37 @@ class Library(W.QWidget):
 
         threading.Thread(target=work, name='ClipTool-trim', daemon=True).start()
 
+    def _release_if_closed(self):
+        if (self._closed and self.owner.library is self
+                and not (self._trim_in_progress or self._preview_jobs > 0)):
+            W.QApplication.instance().removeEventFilter(self)
+            self.player.setVideoOutput(None)
+            self.player.setAudioOutput(None)
+            self.owner.library = None
+            self.deleteLater()
+
     def closeEvent(self, e):
+        self._closed = True
         self._seek_timer.stop()
         self._prime_timeout.stop()
+        self._preview_timer.stop()
+        self._stop_prefetch()
+        self._preview_pending = None
+        if self._preview_process is not None:
+            self._preview_process.cancel()
+        self._selection_token += 1
         self._priming_first_frame = False
         self.audio.setMuted(False)
         self.exit_large_editor()
+        self.owner.library_state = (
+            self.saveGeometry(), self.mode.currentIndex(), round(self.audio.volume() * 100))
         self.player.stop()
         self.player.setSource(C.QUrl())
+        self.preview_layer.set_image(G.QImage())
         self.hide()
         self.owner.show()
         e.accept()
+        self._release_if_closed()
 
 
 _PICKER_ARROW_COLOR = '#b9aecb'
@@ -2305,17 +3016,37 @@ class MonitorPickerButton(W.QPushButton):
         self.setCursor(C.Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(C.Qt.FocusPolicy.StrongFocus)
         self.setSizePolicy(W.QSizePolicy.Policy.Expanding, W.QSizePolicy.Policy.Fixed)
-        self.setFixedHeight(38)
         # Do not use QPushButton.setMenu(): its native menu-indicator is the source
         # of the mismatched arrow and text inset on Windows styles.
         self._menu = None
+        self._arrow_angle = 0.0
+        self._arrow_animation = C.QVariantAnimation(self)
+        self._arrow_animation.setDuration(170)
+        self._arrow_animation.setEasingCurve(C.QEasingCurve.Type.InOutCubic)
+        self._arrow_animation.valueChanged.connect(self._set_arrow_angle)
 
     def setPopupMenu(self, menu):
         self._menu = menu
-        self.clicked.connect(self._show_menu)
+        menu.aboutToShow.connect(lambda: self._animate_arrow(90.0))
+        menu.aboutToHide.connect(lambda: self._animate_arrow(0.0))
+        self.clicked.connect(self._toggle_menu)
 
-    def _show_menu(self):
-        if self._menu is not None:
+    def _animate_arrow(self, angle):
+        self._arrow_animation.stop()
+        self._arrow_animation.setStartValue(self._arrow_angle)
+        self._arrow_animation.setEndValue(angle)
+        self._arrow_animation.start()
+
+    def _set_arrow_angle(self, angle):
+        self._arrow_angle = angle
+        self.update()
+
+    def _toggle_menu(self):
+        if self._menu is None:
+            return
+        if self._menu.isVisible():
+            self._menu.hide()
+        else:
             self._menu.popup(self.mapToGlobal(C.QPoint(0, self.height())))
             place_popup_with_gap(self, self._menu)
 
@@ -2325,35 +3056,50 @@ class MonitorPickerButton(W.QPushButton):
         super().paintEvent(event)
         painter = G.QPainter(self)
         painter.setRenderHint(G.QPainter.RenderHint.Antialiasing, True)
-        # QComboBox::drop-down: 30px справа внутри рамки 1px, стрелка 12x8 по центру.
-        arrow_rect = C.QRectF(self.width() - 1 - 30 + (30 - 12) / 2, (self.height() - 8) / 2, 12, 8)
-        path = G.QPainterPath()
-        path.moveTo(arrow_rect.x() + 2, arrow_rect.y() + 2)
-        path.lineTo(arrow_rect.x() + 6, arrow_rect.y() + 6)
-        path.lineTo(arrow_rect.x() + 10, arrow_rect.y() + 2)
+        # Центр стрелки в 30-пиксельной области внутри правой рамки.
+        painter.translate(self.width() - 16.0, self.height() / 2)
+        painter.rotate(self._arrow_angle)
         color = G.QColor(_PICKER_ARROW_COLOR)
         if not self.isEnabled():
             color.setAlpha(110)
         pen = G.QPen(color, 1.7, C.Qt.PenStyle.SolidLine, C.Qt.PenCapStyle.RoundCap, C.Qt.PenJoinStyle.RoundJoin)
         painter.setPen(pen)
-        painter.setBrush(C.Qt.BrushStyle.NoBrush)
-        painter.drawPath(path)
+        painter.drawPolyline([C.QPointF(-2, -4), C.QPointF(2, 0), C.QPointF(-2, 4)])
+        painter.end()
+
+
+class MonitorPickerMenu(W.QMenu):
+    def __init__(self, button):
+        super().__init__(button)
+        self.setObjectName('monitorPickerMenu')
+        configure_rounded_dropdown(self)
+
+    def paintEvent(self, event):
+        paint_dropdown_background(self)
+
+    def mousePressEvent(self, event):
+        button = self.parentWidget()
+        pos = event.globalPosition().toPoint()
+        if not self.rect().contains(self.mapFromGlobal(pos)) and button.rect().contains(button.mapFromGlobal(pos)):
+            # The popup grabs the press. Replaying it to the button would reopen it.
+            self.setAttribute(C.Qt.WidgetAttribute.WA_NoMouseReplay, True)
+            self.hide()
+            event.accept()
+            return
+        super().mousePressEvent(event)
 
 
 class MonitorPicker(W.QWidget):
     """Persistent multi-select monitor menu with aligned square checkboxes."""
     selectionChanged = C.Signal(str)
 
-    def __init__(self, value="0", parent=None):
+    def __init__(self, value="0", parent=None, *, height=38):
         super().__init__(parent)
         self._value = str(value or "0")
         self.button = MonitorPickerButton(self)
-        self.setFixedHeight(38)
-        self.menu = W.QMenu(self.button)
-        self.menu.setWindowFlag(C.Qt.WindowType.NoDropShadowWindowHint, True)
-        self.menu.setAttribute(C.Qt.WidgetAttribute.WA_TranslucentBackground, False)
-        self._popup_outline = PopupOutline(self.menu)
-        self.menu.setObjectName('monitorPickerMenu')
+        self.setFixedHeight(height)
+        self.button.setFixedHeight(height)
+        self.menu = MonitorPickerMenu(self.button)
         self.menu.setMinimumWidth(270)
         self.button.setPopupMenu(self.menu)
         row_layout = W.QHBoxLayout(self)
@@ -2463,7 +3209,6 @@ class MonitorPicker(W.QWidget):
             self.button.setToolTip('Подключён один монитор')
         else:
             self.button.setToolTip('Выбрано: ' + (', '.join(names) if names else 'нет'))
-        self.button.setFixedHeight(38)
 
     def setValue(self, value):
         value = str(value or "0")
@@ -2479,6 +3224,7 @@ class MonitorPicker(W.QWidget):
 class ReplayIndicator(W.QWidget):
     """Draggable topmost replay indicator with configurable corner, monitor, size and color."""
     positionChanged = C.Signal(int, int, str)
+    MAX_TRANSPARENCY = 90
 
     def __init__(self, parent=None):
         super().__init__(parent, C.Qt.WindowType.Tool | C.Qt.WindowType.FramelessWindowHint |
@@ -2487,6 +3233,7 @@ class ReplayIndicator(W.QWidget):
         self._active = True
         self._size = 34
         self._color = 'white'
+        self._transparency = 0
         self._corner = 'bottom_right'
         self._monitor = '0'
         self._custom_x = 900
@@ -2559,6 +3306,12 @@ class ReplayIndicator(W.QWidget):
             self._apply_size(size)
         self._last_target = None
 
+    def set_transparency(self, percent):
+        percent = max(0, min(self.MAX_TRANSPARENCY, int(percent)))
+        if percent != self._transparency:
+            self._transparency = percent
+            self.setWindowOpacity(1.0 - percent / 100)
+
     def _apply_size(self, size):
         center = self.geometry().center()
         self.setFixedSize(size, size)
@@ -2598,7 +3351,10 @@ class ReplayIndicator(W.QWidget):
         self._monitor = str(cfg.get('indicator_monitor', '0'))
         self._custom_x = int(cfg.get('indicator_custom_x', 900))
         self._custom_y = int(cfg.get('indicator_custom_y', 900))
-        self._color = str(cfg.get('indicator_color', 'white'))
+        color = str(cfg.get('indicator_color', 'white'))
+        color_changed = color != self._color
+        self._color = color
+        self.set_transparency(cfg.get('indicator_transparency', 0))
         self.set_locked(bool(cfg.get('indicator_locked', False)))
         self.set_size(cfg.get('indicator_size', 34), animate=True)
         if not visible or not enabled:
@@ -2618,7 +3374,8 @@ class ReplayIndicator(W.QWidget):
             self.show()
             self.raise_()
             self._apply_window_flags()
-        self.update()
+        elif color_changed:
+            self.update()
 
     def mousePressEvent(self, event):
         if event.button() == C.Qt.MouseButton.LeftButton:
@@ -2839,7 +3596,12 @@ class ClipToast(W.QWidget):
         layout.setContentsMargins(12, 12, 18, 12)
         layout.setSpacing(10)
         self.bar = W.QFrame(); self.bar.setFixedWidth(4)
+        self.bar.setStyleSheet('background:#8b5cf6;border:0;border-radius:2px;')
         layout.addWidget(self.bar)
+        self.alert_icon = W.QLabel()
+        self.alert_icon.setFixedSize(24, 24)
+        self.alert_icon.hide()
+        layout.addWidget(self.alert_icon, 0, C.Qt.AlignmentFlag.AlignVCenter)
         self.message = W.QLabel(); self.message.setWordWrap(True)
         self.message.setFixedWidth(300)
         self.message.setStyleSheet('background:transparent;border:0;padding:4px 2px;font-size:14px;font-weight:600;')
@@ -2882,7 +3644,10 @@ class ClipToast(W.QWidget):
 
     def _present(self, text, error, ms, screen):
         self.timer.stop()
-        self.bar.setStyleSheet('background:' + ('#f87171' if error else '#8b5cf6') + ';border:0;border-radius:2px;')
+        self.bar.setVisible(not error)
+        if error:
+            self.alert_icon.setPixmap(warning_pixmap(device_pixel_ratio=screen.devicePixelRatio()))
+        self.alert_icon.setVisible(error)
         self.message.setText(text)
         self.adjustSize()
         area = screen.availableGeometry()
@@ -2921,7 +3686,11 @@ class RoundedPopup(W.QWidget):
         painter = G.QPainter(self)
         painter.setRenderHint(G.QPainter.RenderHint.Antialiasing)
         painter.setPen(G.QPen(G.QColor(self._border), 1))
-        painter.setBrush(G.QColor(self._bg))
+        fill = G.QLinearGradient(0, 0, self.width(), self.height())
+        fill.setColorAt(0, G.QColor('#413157' if self._bg == '#15121e' else '#faf7ff'))
+        fill.setColorAt(.4, G.QColor(self._bg))
+        fill.setColorAt(1, G.QColor(self._bg))
+        painter.setBrush(G.QBrush(fill))
         painter.drawRoundedRect(C.QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 16, 16)
 
 
@@ -2988,6 +3757,47 @@ def apply_windows_titlebar_theme(widget, theme):
         pass
 
 
+SETTINGS_CONTROL_HEIGHT = 38
+QUICK_CONTROL_HEIGHT = 30
+
+
+class ReplayToggle(W.QCheckBox):
+    def __init__(self, text=''):
+        super().__init__(text)
+        self.setObjectName('replayToggle')
+        self.setCursor(C.Qt.CursorShape.PointingHandCursor)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        option = W.QStyleOptionButton()
+        self.initStyleOption(option)
+        indicator = self.style().subElementRect(W.QStyle.SubElement.SE_CheckBoxIndicator, option, self)
+        track = C.QRectF(indicator).adjusted(.5, .5, -.5, -.5)
+        light = W.QApplication.palette().color(G.QPalette.ColorRole.Window).lightness() > 127
+        painter = G.QPainter(self)
+        painter.setRenderHint(G.QPainter.RenderHint.Antialiasing)
+        if self.isChecked():
+            fill = G.QLinearGradient(track.topLeft(), track.bottomRight())
+            fill.setColorAt(0, G.QColor('#a774fc'))
+            fill.setColorAt(1, G.QColor('#7144d2'))
+            painter.setBrush(G.QBrush(fill))
+            outline = '#b283ff'
+        else:
+            painter.setBrush(G.QColor('#ded5ea' if light else '#382e4c'))
+            outline = '#cabadd' if light else '#665280'
+        painter.setPen(G.QPen(G.QColor(outline), 1))
+        painter.drawRoundedRect(track, track.height() / 2, track.height() / 2)
+        knob = track.adjusted(3, 3, -3, -3)
+        if self.isChecked():
+            knob.setLeft(knob.right() - knob.height())
+        else:
+            knob.setWidth(knob.height())
+        painter.setBrush(G.QColor('#ffffff' if self.isChecked() or light else '#cdbde2'))
+        painter.setPen(C.Qt.PenStyle.NoPen)
+        painter.drawEllipse(knob)
+        painter.end()
+
+
 class Main(W.QWidget):
     def __init__(self, cfg, ffmpeg):
         super().__init__()
@@ -3022,6 +3832,7 @@ class Main(W.QWidget):
         self.record_buttons = {}
         self.pending = False
         self.library = None
+        self.library_state = (None, 0, 70)
         self.quitting = False
         self.quick_widgets = {}
         self._effective_theme = None
@@ -3045,12 +3856,9 @@ class Main(W.QWidget):
         side = W.QVBoxLayout(sidebar)
         side.setContentsMargins(12, 14, 12, 14)
         side.setSpacing(8)
-        brand = W.QLabel('ClipTool')
+        brand = W.QLabel(f'ClipTool {updater.APP_VERSION}')
         brand.setProperty('themeRole', 'brand')
         side.addWidget(brand)
-        version_tag = W.QLabel(updater.APP_VERSION)
-        version_tag.setProperty('themeRole', 'muted')
-        side.addWidget(version_tag)
         side.addSpacing(18)
         self.nav_buttons = []
         self.nav_stack = W.QStackedWidget()
@@ -3060,7 +3868,7 @@ class Main(W.QWidget):
         content.setObjectName('mainContent')
         content_layout = W.QVBoxLayout(content)
         scrollbar_lane = 16
-        content_layout.setContentsMargins(22, 16, 16 - scrollbar_lane, 14)
+        content_layout.setContentsMargins(22, 16, 16 - scrollbar_lane, 0)
         content_layout.setSpacing(12)
         root.addWidget(content, 1)
 
@@ -3069,14 +3877,12 @@ class Main(W.QWidget):
         page_title = W.QLabel('Настройки')
         page_title.setObjectName('pageTitle')
         page_title.setStyleSheet('font-size:24px;font-weight:700;')
-        subtitle = W.QLabel('Настройте запись, звук и поведение ClipTool')
-        subtitle.setProperty('themeRole', 'muted')
         header_col.addWidget(page_title)
-        header_col.addWidget(subtitle)
         header.addLayout(header_col)
         header.addStretch()
         lib_btn = W.QPushButton('Библиотека')
-        lib_btn.setProperty('accent', True)
+        lib_btn.setObjectName('openLibraryButton')
+        lib_btn.setFixedHeight(SETTINGS_CONTROL_HEIGHT)
         lib_btn.clicked.connect(self.open_library)
         header.addWidget(lib_btn, 0, C.Qt.AlignmentFlag.AlignVCenter)
         header.setContentsMargins(0, 0, scrollbar_lane, 0)
@@ -3086,22 +3892,19 @@ class Main(W.QWidget):
         replay_card.setObjectName('replayCard')
         replay_row = W.QHBoxLayout(replay_card)
         replay_row.setContentsMargins(14, 8, 14, 8)
-        self.replay = W.QCheckBox('Мгновенный повтор')
+        self.replay = ReplayToggle('Мгновенный повтор')
         self.replay.setChecked(cfg.get('replay_enabled', True))
         self.replay.toggled.connect(lambda x: self.change({'replay_enabled': x}))
         replay_row.addWidget(self.replay)
         replay_row.addStretch()
-        replay_holder = W.QHBoxLayout()
-        replay_holder.setContentsMargins(0, 0, scrollbar_lane, 0)
-        replay_holder.addWidget(replay_card)
-        content_layout.addLayout(replay_holder)
 
-        names = ['Повтор', 'Запись', 'Звук', 'Хоткеи', 'Общее']
+        names = ['Повтор', 'Запись', 'Звук', 'Уведомления', 'Хоткеи', 'Общее']
         self.nav_stack = W.QStackedWidget()
         for index, name in enumerate(names):
             nav = W.QPushButton(name)
             nav.setObjectName('navButton')
             nav.setCheckable(True)
+            nav.setAutoExclusive(True)
             nav.setProperty('navActive', index == 0)
             nav.clicked.connect(lambda checked=False, i=index: self.select_page(i))
             side.addWidget(nav)
@@ -3115,11 +3918,16 @@ class Main(W.QWidget):
             inner_layout = W.QVBoxLayout(inner)
             inner_layout.setContentsMargins(0, 0, 0, 0)
             inner_layout.setSpacing(12)
+            inner_layout.setAlignment(C.Qt.AlignmentFlag.AlignTop)
+            if index == 0:
+                inner_layout.addWidget(replay_card)
             if index in (0, 1):
                 self.video_form(inner_layout, index == 1)
             elif index == 2:
                 self.audio_form(inner_layout)
             elif index == 3:
+                self.notifications_form(inner_layout)
+            elif index == 4:
                 hint = W.QLabel('Нажмите на поле, зажмите от 1 до 3 клавиш и отпустите. Esc — отмена, × — очистить.')
                 hint.setWordWrap(True)
                 hint.setProperty('themeRole', 'muted')
@@ -3130,7 +3938,8 @@ class Main(W.QWidget):
                     inner_layout.addWidget(field)
             else:
                 self.general_form(inner_layout)
-            inner_layout.addStretch()
+            for button in inner.findChildren(W.QPushButton):
+                button.setFixedHeight(SETTINGS_CONTROL_HEIGHT)
             scroll = SettingsScrollArea()
             scroll.setFrameShape(W.QFrame.Shape.NoFrame)
             scroll.setHorizontalScrollBarPolicy(C.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -3143,9 +3952,6 @@ class Main(W.QWidget):
             self.nav_stack.addWidget(page)
 
         side.addStretch()
-        side_footer = W.QLabel('ClipTool  •  ' + updater.APP_VERSION)
-        side_footer.setProperty('themeRole', 'muted')
-        side.addWidget(side_footer)
         content_layout.addWidget(self.nav_stack, 1)
         self.select_page(0)
 
@@ -3159,30 +3965,34 @@ class Main(W.QWidget):
         self.tray.show()
         self.panel = None
 
-        self._update_preset_combo('')
-        self._update_preset_combo('rec_')
         self.engine.start(video=cfg.get('replay_enabled', True), audio=cfg.get('replay_enabled', True))
         failed = self.register()
         if failed:
-            self.tray.showMessage('ClipTool', 'Не удалось назначить: ' + ', '.join(HOTKEY_TITLES[k] for k in failed))
+            self.show_tray_warning('ClipTool', 'Не удалось назначить: ' + ', '.join(HOTKEY_TITLES[k] for k in failed))
         self.timer = C.QTimer(self)
         self.timer.timeout.connect(self.tick)
         self.timer.start(500)
         self.theme_timer = C.QTimer(self)
         self.theme_timer.timeout.connect(self.poll_system_theme)
-        self.theme_timer.start(2000)
+        self.theme_timer.setInterval(2000)
+        if self.cfg.get('ui_theme', 'dark') == 'system':
+            self.theme_timer.start()
         self._page_anim = None
         self._panel_anim = None
         self.tick()
 
     def showEvent(self, event):
         super().showEvent(event)
+        if hasattr(self, 'timer'):
+            self.tick()
         effective = resolve_theme(self.cfg.get('ui_theme', 'dark'), W.QApplication.instance())
         C.QTimer.singleShot(0, lambda theme=effective: apply_windows_titlebar_theme(self, theme))
         C.QTimer.singleShot(180, lambda theme=effective: apply_windows_titlebar_theme(self, theme))
 
     def select_page(self, index):
         if not hasattr(self, 'nav_stack'):
+            return
+        if self.nav_stack.currentIndex() == index and self.nav_buttons[index].isChecked():
             return
         self.nav_stack.setCurrentIndex(index)
         current = self.nav_stack.currentWidget()
@@ -3216,6 +4026,7 @@ class Main(W.QWidget):
 
     def choice(self, form, label, key, items):
         c = DetailCombo()
+        c.setFixedHeight(SETTINGS_CONTROL_HEIGHT)
         c.setMinimumWidth(0)
         c.setSizePolicy(W.QSizePolicy.Policy.Expanding, W.QSizePolicy.Policy.Fixed)
         for text, val in items:
@@ -3227,24 +4038,6 @@ class Main(W.QWidget):
         label_widget.setWordWrap(key == 'popup_monitor')
         form.addRow(label_widget, c)
         self.fields[key] = c
-        return c
-
-    def popup_choice(self, form):
-        """Выбор монитора для окошек. Одна настройка на двух вкладках (Повтор и Запись):
-        пока меняешь одну, вторая подстраивается."""
-        c = self.choice(form, 'Где показывать окошки', 'popup_monitor', core.monitor_options())
-        combos = self.__dict__.setdefault('_popup_combos', [])
-        combos.append(c)
-
-        def changed(_):
-            for other in combos:
-                if other is not c:
-                    guard = C.QSignalBlocker(other)
-                    ix = other.findData(c.currentData())
-                    if ix >= 0:
-                        other.setCurrentIndex(ix)
-            self.clip_toast.display('Окошки будут появляться здесь', ms=2000)
-        c.currentIndexChanged.connect(changed)
         return c
 
     def number(self, form, label, key, lo, hi, step=1):
@@ -3260,7 +4053,11 @@ class Main(W.QWidget):
             c.setValue(int(self.cfg.get(key, lo)))
             c.setKeyboardTracking(False)
             c.valueChanged.connect(lambda x: self.change({key: x}))
-        self._add_form_row(form, label, c, 148)
+        c.setFixedHeight(SETTINGS_CONTROL_HEIGHT)
+        if isinstance(label, W.QLayout):
+            form.addRow(label, c)
+        else:
+            self._add_form_row(form, label, c, 148)
         self.fields[key] = c
         return c
 
@@ -3291,46 +4088,44 @@ class Main(W.QWidget):
     def check_with_info(self, form, title, key, tooltip):
         return self._check_row(form, title, key, tooltip)
 
-    def slider_row(self, layout, label, key, lo, hi):
+    def slider_row(self, layout, label, key, lo, hi, *, compact_label_width=None):
         box = W.QWidget()
-        row = W.QVBoxLayout(box)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(6)
-        top = W.QHBoxLayout()
-        top.setContentsMargins(0, 0, 0, 0)
         lab = W.QLabel(label)
         val = W.QLabel(f'{self.cfg.get(key, lo)}%')
         val.setProperty('themeRole', 'value')
-        top.addWidget(lab)
-        top.addStretch()
-        top.addWidget(val)
-        row.addLayout(top)
         slider = W.QSlider(C.Qt.Orientation.Horizontal)
         slider.setRange(lo, hi)
         slider.setValue(int(self.cfg.get(key, lo)))
         slider.valueChanged.connect(lambda n, v=val: v.setText(f'{n}%'))
         slider.sliderReleased.connect(lambda s=slider, k=key: self.change({k: s.value()}))
-        row.addWidget(slider)
+        if compact_label_width is None:
+            row = W.QVBoxLayout(box)
+            top = W.QHBoxLayout()
+            top.setContentsMargins(0, 0, 0, 0)
+            top.addWidget(lab)
+            top.addStretch()
+            top.addWidget(val)
+            row.addLayout(top)
+            row.addWidget(slider)
+        else:
+            row = W.QHBoxLayout(box)
+            lab.setFixedWidth(compact_label_width)
+            val.setMinimumWidth(val.fontMetrics().horizontalAdvance('200%') + 4)
+            val.setAlignment(C.Qt.AlignmentFlag.AlignRight | C.Qt.AlignmentFlag.AlignVCenter)
+            row.addWidget(lab)
+            row.addWidget(slider, 1)
+            row.addWidget(val)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
         layout.addWidget(box)
         self.fields[key] = slider
         return slider
 
     def video_form(self, layout, record):
         p = 'rec_' if record else ''
-        presets = REC_PRESETS if record else PRESETS
+        if not record:
+            self.clip_form(layout)
         form = self.group(layout, 'Качество видео')
-        profile = DetailCombo()
-        profile.addItem('Свои настройки')
-        profile.addItems(list(presets))
-        self._add_form_row(form, 'Профиль', profile, 148)
-        self.fields[p + 'preset_combo'] = profile
-
-        def apply_preset(name):
-            if name in presets:
-                h, fps, kb = presets[name]
-                self.change({p + 'height': h, p + 'fps': fps, p + 'bitrate_kbps': kb})
-
-        profile.currentTextChanged.connect(apply_preset)
         self.number(form, 'Разрешение (p)', p + 'height', 240, 2160, 2)
         self.number(form, 'Кадров в секунду', p + 'fps', 1, 500)
         self.number(form, 'Битрейт (кбит/с)', p + 'bitrate_kbps', 500, 80000 if record else 50000, 500)
@@ -3343,14 +4138,9 @@ class Main(W.QWidget):
         if single_monitor:
             capture.hide_row_of(monitor_picker)  # монитор один - выбирать нечего
         self.fields[p + 'monitor_mode'] = monitor_picker
-        popup = self.popup_choice(capture)
-        if single_monitor:
-            capture.hide_row_of(popup)
         if record and single_monitor:
             capture.parentWidget().hide()  # на «Записи» в блоке больше ничего нет - прячем целиком
-        if not record:
-            self.number(capture, 'Длина клипа (сек)', 'clip_seconds', 5, 1800, 5)
-        else:
+        if record:
             row = W.QHBoxLayout()
             row.setContentsMargins(0, 4, 0, 0)
             row.setSpacing(10)
@@ -3362,7 +4152,6 @@ class Main(W.QWidget):
             }
             for key, button in self.record_buttons.items():
                 button.setMinimumWidth(0)
-                button.setMinimumHeight(40)
                 button.setSizePolicy(W.QSizePolicy.Policy.Expanding, W.QSizePolicy.Policy.Fixed)
                 button.setProperty('recordAction', key)
                 row.addWidget(button, 1)
@@ -3373,6 +4162,21 @@ class Main(W.QWidget):
             self.record_buttons['pause'].clicked.connect(self.record_pause)
             self.record_buttons['stop'].clicked.connect(self.record_stop)
             self.update_record_buttons()
+
+    def clip_form(self, layout):
+        form = self.group(layout, 'Сохранение клипа')
+        self.number(form, 'Длина клипа (сек)', 'clip_seconds', 5, 1800, 5)
+        label = W.QHBoxLayout()
+        label.setSpacing(6)
+        label.addWidget(W.QLabel('После хоткея, мс'))
+        label.addWidget(InfoButton(
+            'Сколько видео и звука захватить после нажатия хоткея сохранения. '
+            '0 мс — конец клипа в момент нажатия. При 100 мс клип закончится примерно '
+            'через 0,1 секунды после нажатия.'))
+        label.addStretch()
+        self.number(form, label, 'clip_post_roll_ms', 0, core.MAX_CLIP_POST_ROLL_MS, 10)
+        self.check_with_info(form, 'Клипы встык', 'continue_from_last_clip',
+                             'Следующий клип берёт видео после предыдущего, чтобы не сохранять один и тот же момент дважды.')
 
     def audio_form(self, layout):
         dev = self.group(layout, 'Устройства')
@@ -3390,34 +4194,24 @@ class Main(W.QWidget):
         vol_layout.setSpacing(10)
         self.slider_row(vol_layout, 'Громкость микрофона', 'mic_volume', 0, 200)
         self.slider_row(vol_layout, 'Громкость игры и системы', 'system_volume', 0, 200)
-        self.slider_row(vol_layout, 'Громкость сигнала', 'save_sound_volume', 0, 100)
         layout.addWidget(vol_box)
 
-        sync = self.group(layout, 'Синхронизация')
-        offset = W.QSpinBox()
-        offset.setRange(-2000, 2000)
-        offset.setSingleStep(10)
-        offset.setValue(int(self.cfg.get('audio_offset_ms', 0)))
-        offset.setKeyboardTracking(False)
-        offset.valueChanged.connect(lambda n: self.change({'audio_offset_ms': n}))
-        self.fields['audio_offset_ms'] = offset
-        offset_label_widget = W.QWidget()
-        offset_label = W.QHBoxLayout(offset_label_widget)
-        offset_label.setContentsMargins(0, 0, 0, 0)
-        offset_label.setSpacing(7)
-        offset_label.addWidget(W.QLabel('Сдвиг звука, мс'))
-        info = InfoButton(
-            '0 — без сдвига. Положительное значение — звук позже, отрицательное — раньше. '
-            'Меняйте только при рассинхронизации видео и звука.', offset_label_widget)
-        offset_label.addWidget(info)
-        offset_label.addStretch()
-        sync.addRow(offset_label_widget, offset)
-        extra = self.group(layout, 'Уведомления')
-        self.choice(extra, 'При сохранении', 'save_notify', [('Окошко и звук', 'both'), ('Окошко', 'popup'), ('Звук', 'sound'), ('Ничего', 'none')])
-        self.check(extra, 'Не записывать сигнал в клипы', 'save_sound_mute_in_clips')
+    def notifications_form(self, layout):
+        form = self.group(layout, 'При сохранении клипа')
+        self.choice(form, 'Уведомление', 'save_notify', [('Окошко и звук', 'both'), ('Окошко', 'popup'), ('Звук', 'sound'), ('Ничего', 'none')])
+        popup = self.choice(form, 'Где показывать окошки', 'popup_monitor', core.monitor_options())
+        if len(core.get_monitors()) <= 1:
+            form.hide_row_of(popup)
+        popup.currentIndexChanged.connect(lambda _: self.clip_toast.display('Окошки будут появляться здесь', ms=2000))
+
+        sound = self.group(layout, 'Звук уведомления')
+        volume = W.QVBoxLayout()
+        self.slider_row(volume, 'Громкость уведомления', 'save_sound_volume', 0, 100)
+        sound.addRow(volume)
+        self.check(sound, 'Не записывать звук уведомления в клипы', 'save_sound_mute_in_clips')
         row = W.QHBoxLayout()
         row.setSpacing(8)
-        extra.addRow(row)
+        sound.addRow(row)
         for text, fn, accent in [('Выбрать звук', self.choose_sound, False), ('Стандартный', self.reset_sound, False), ('Проверить', self.test_sound, True)]:
             b = W.QPushButton(text)
             if accent:
@@ -3461,16 +4255,14 @@ class Main(W.QWidget):
             b.clicked.connect(lambda _, k=key: self.open_folder(k))
             row.addWidget(b)
             self._add_form_row(f, label, row, 148)
-        f = self.group(layout, 'Поведение')
-        self.check_with_info(f, 'Клипы встык', 'continue_from_last_clip',
-                             'Следующий сохранённый клип начинается с конца предыдущего. Повторяющийся участок между клипами не дублируется.')
-        self.check(f, 'Показывать курсор', 'draw_mouse')
-        self.check_with_info(f, 'Низкий приоритет FFmpeg', 'ffmpeg_low_priority',
+        capture = self.group(layout, 'Захват и производительность')
+        self.check(capture, 'Показывать курсор', 'draw_mouse')
+        self.check_with_info(capture, 'Низкий приоритет FFmpeg', 'ffmpeg_low_priority',
                              'Снижает приоритет FFmpeg, чтобы он меньше мешал игре. Обработка и сохранение видео могут занимать больше времени.')
-        self.check(f, 'Автопроверка обновлений', 'auto_update_check')
-        self.check(f, 'Показывать индикатор мгновенного повтора', 'show_replay_indicator')
-        indicator_lock = self.check(f, 'Закрепить индикатор', 'indicator_locked')
-        indicator_lock.setToolTip('Закреплённый индикатор нельзя перетаскивать. Настройки его положения, монитора, цвета и размера временно блокируются.')
+        indicator = self.group(layout, 'Индикатор мгновенного повтора')
+        self.check(indicator, 'Показывать индикатор', 'show_replay_indicator')
+        indicator_lock = self.check(indicator, 'Закрепить индикатор', 'indicator_locked')
+        indicator_lock.setToolTip('Закреплённый индикатор нельзя перетаскивать. Настройки его положения и внешнего вида временно блокируются.')
         indicator_lock.toggled.connect(self._set_indicator_settings_enabled)
 
         indicator_box = W.QGroupBox('Индикатор на экране')
@@ -3500,10 +4292,35 @@ class Main(W.QWidget):
         size_layout.addWidget(size_value)
         self._add_form_row(indicator_form, 'Размер', size_row, 148)
         self.fields['indicator_size'] = size_slider
-        self.indicator_setting_widgets = [corner_choice, monitor_choice, color_choice, size_row]
+        transparency_row = W.QWidget()
+        transparency_layout = W.QHBoxLayout(transparency_row)
+        transparency_layout.setContentsMargins(0, 0, 0, 0)
+        transparency_layout.setSpacing(10)
+        transparency = W.QSlider(C.Qt.Orientation.Horizontal)
+        transparency.setRange(0, ReplayIndicator.MAX_TRANSPARENCY)
+        transparency.setValue(int(self.cfg.get('indicator_transparency', 0)))
+        transparency.setToolTip('0% — индикатор полностью виден. Чем больше значение, тем прозрачнее индикатор.')
+        transparency_value = W.QLabel(f'{transparency.value()}%')
+        transparency_value.setMinimumWidth(42)
+
+        def preview_transparency(value):
+            transparency_value.setText(f'{value}%')
+            self.cfg['indicator_transparency'] = value
+            self.replay_indicator.set_transparency(value)
+            if not transparency.isSliderDown():
+                self.persist()
+
+        transparency.valueChanged.connect(preview_transparency)
+        transparency.sliderReleased.connect(self.persist)
+        transparency_layout.addWidget(transparency, 1)
+        transparency_layout.addWidget(transparency_value)
+        self._add_form_row(indicator_form, 'Прозрачность', transparency_row, 148)
+        self.fields['indicator_transparency'] = transparency
+        self.indicator_setting_widgets = [corner_choice, monitor_choice, color_choice, size_row, transparency_row]
         layout.addWidget(indicator_box)
         self._set_indicator_settings_enabled(as_bool(self.cfg.get('indicator_locked', False)))
 
+        startup = self.group(layout, 'Запуск')
         auto_row_widget = W.QWidget()
         auto_row = W.QHBoxLayout(auto_row_widget)
         auto_row.setContentsMargins(0, 2, 0, 2)
@@ -3514,11 +4331,13 @@ class Main(W.QWidget):
         auto.setChecked(autostart_enabled())
         auto.toggled.connect(self.toggle_autostart)
         auto_row.addWidget(auto, 0, C.Qt.AlignmentFlag.AlignRight | C.Qt.AlignmentFlag.AlignVCenter)
-        f.addRow(auto_row_widget)
+        startup.addRow(auto_row_widget)
         self.fields['autostart'] = auto
+        updates = self.group(layout, 'Обновления')
+        self.check(updates, 'Автопроверка обновлений', 'auto_update_check')
         version = W.QLabel(f'Версия программы: {updater.APP_VERSION}')
         version.setProperty('themeRole', 'muted')
-        f.addRow(version)
+        updates.addRow(version)
         update_row = W.QHBoxLayout()
         b = W.QPushButton('Проверить обновления')
         self.update_button = b
@@ -3529,7 +4348,7 @@ class Main(W.QWidget):
         self.update_result.setWordWrap(True)
         self.update_result.setStyleSheet('color:#9bdfb0; font-size:12px; padding:4px 8px;')
         update_row.addWidget(self.update_result, 1)
-        f.addRow(update_row)
+        updates.addRow(update_row)
 
     def toggle_autostart(self, enabled):
         try:
@@ -3552,6 +4371,12 @@ class Main(W.QWidget):
         self.apply_theme()
 
     def apply_theme(self):
+        if hasattr(self, 'theme_timer'):
+            system_theme = self.cfg.get('ui_theme', 'dark') == 'system'
+            if system_theme and not self.theme_timer.isActive():
+                self.theme_timer.start()
+            elif not system_theme:
+                self.theme_timer.stop()
         app = W.QApplication.instance()
         effective = resolve_theme(self.cfg.get('ui_theme', 'dark'), app)
         if effective != self._effective_theme:
@@ -3614,12 +4439,8 @@ class Main(W.QWidget):
             self._tray_icons = icons
             self._tray_key = None
         if self.panel is not None:
+            self.panel.set_theme(effective)
             self.panel.setStyleSheet(app.styleSheet())
-            for label in self.panel.findChildren(W.QLabel):
-                if label.property('themeRole') == 'quickBrand':
-                    label.setStyleSheet('font-size:18px;font-weight:700;color:#8255e7' if effective == 'light' else 'font-size:18px;font-weight:700;color:#c4b5fd')
-                elif label.objectName() == 'miniStatus':
-                    label.setStyleSheet('color:#756b86;font-size:12px;padding:2px 0;' if effective == 'light' else 'color:#b9aecb;font-size:12px;padding:2px 0;')
         self.refresh_tray()
 
     def on_system_theme_changed(self, *_):
@@ -3650,7 +4471,7 @@ class Main(W.QWidget):
                 self.player.set_custom(p)
                 self.change({'save_sound_custom': Path(p).name})
             except Exception as e:
-                W.QMessageBox.warning(self, 'ClipTool', str(e))
+                show_warning(self, 'ClipTool', str(e))
 
     def reset_sound(self):
         self.player.clear_custom()
@@ -3658,23 +4479,6 @@ class Main(W.QWidget):
 
     def persist(self):
         core.write_config(self.cfg)
-
-    def _update_preset_combo(self, prefix=''):
-        combo = self.fields.get(prefix + 'preset_combo')
-        if not isinstance(combo, W.QComboBox):
-            return
-        presets = REC_PRESETS if prefix else PRESETS
-        current = (self.cfg.get(prefix + 'height'), self.cfg.get(prefix + 'fps'), self.cfg.get(prefix + 'bitrate_kbps'))
-        name = 'Свои настройки'
-        for title, vals in presets.items():
-            if tuple(vals) == current:
-                name = title
-                break
-        idx = combo.findText(name)
-        if idx >= 0:
-            blocker = C.QSignalBlocker(combo)
-            combo.setCurrentIndex(idx)
-            del blocker
 
     def change(self, values):
         if 'save_dir' in values:
@@ -3696,7 +4500,7 @@ class Main(W.QWidget):
                 if not str(folders.get('rec_dir') or '').strip():
                     rec.recordings_dir(folders).mkdir(parents=True, exist_ok=True)
         except OSError as e:
-            return W.QMessageBox.warning(self, 'ClipTool', f'Не удалось создать папку: {e}')
+            return show_warning(self, 'ClipTool', f'Не удалось создать папку: {e}')
 
         self.cfg.update(values)
         if 'save_dir' in values:
@@ -3727,8 +4531,6 @@ class Main(W.QWidget):
             field = self.fields['save_dir']
             with C.QSignalBlocker(field):
                 field.setText('' if self.cfg['save_dir_pending'] else self.cfg['save_dir'])
-        self._update_preset_combo('')
-        self._update_preset_combo('rec_')
         if 'replay_enabled' in values:
             with C.QSignalBlocker(self.replay):
                 self.replay.setChecked(values['replay_enabled'])
@@ -3880,7 +4682,7 @@ class Main(W.QWidget):
     def reject_hotkey(self, field, error):
         field.load(self.cfg.get(field.key, ''))
         self.register()
-        W.QMessageBox.warning(self, 'ClipTool', error)
+        show_warning(self, 'ClipTool', error)
 
     def commit_hotkey(self, field, text):
         key = field.key
@@ -3922,6 +4724,7 @@ class Main(W.QWidget):
             self.bus.event.emit('sound_error', str(exc))
 
     def save(self):
+        pressed_at = time.time()
         if self._restart_running or self._restart_timer.isActive():
             self.bus.event.emit('clip_result', ('Подождите, настройки применяются', False, True))
             return
@@ -3941,20 +4744,24 @@ class Main(W.QWidget):
         popup = cfg.get('save_notify', 'both') in ('popup', 'both')
         sound = cfg.get('save_notify', 'both') in ('sound', 'both')
         try:
+            end_at = core.clip_end_at(cfg, pressed_at)
             game = core.foreground_game(cfg)
             self.bus.event.emit('clip_started', None)
-            if popup:
-                self.bus.event.emit('toast', 'Сохраняю клип…')
+
+            def notify_export():
+                if popup:
+                    self.bus.event.emit('toast', 'Сохраняю клип…')
+                if sound:
+                    self.play_save_sound(cfg, True)
+
             def export():
                 try:
-                    output = recorder.save_clip(game, locked=True, return_path=True)
+                    output = recorder.save_clip(game, locked=True, return_path=True,
+                                                end_at=end_at, on_export=notify_export)
                     ok = bool(output)
                     self.bus.event.emit('clip_result', ('Клип сохранён' if ok else 'Клип не сохранён. Проверьте буфер и консоль.', ok, popup, output))
                 except Exception as exc:
                     self.bus.event.emit('clip_result', ('Ошибка сохранения: ' + str(exc), False, True))
-            # Keep sound failures separate from the clip export.
-            if sound:
-                self.play_save_sound(cfg, True)
             threading.Thread(target=export, daemon=True).start()
         except Exception as exc:
             recorder.save_lock.release()
@@ -4054,8 +4861,9 @@ class Main(W.QWidget):
 
     def refresh_tray(self):
         state = self.recorder.state
-        secs = int(self.recorder.elapsed())
-        clock = f'{secs // 3600}:{secs % 3600 // 60:02d}:{secs % 60:02d}'
+        if state in (rec.RECORDING, rec.PAUSED):
+            secs = int(self.recorder.elapsed())
+            clock = f'{secs // 3600}:{secs % 3600 // 60:02d}:{secs % 60:02d}'
         if state == rec.RECORDING:
             key, title = 'rec', f'ClipTool: идёт запись экрана {clock}'
         elif state == rec.PAUSED:
@@ -4081,14 +4889,19 @@ class Main(W.QWidget):
             self._tray_title = title
 
     def tick(self):
+        window_visible = self.isVisible() and not self.isMinimized()
+        recording = self.recorder.state == rec.RECORDING
+        interval = 500 if window_visible else (1000 if recording else 1500)
+        if self.timer.interval() != interval:
+            self.timer.setInterval(interval)
         self.refresh_tray()
-        capture_state = self.engine.capture_state()
-        replay_enabled = bool(self.cfg.get('replay_enabled', True))
         # Overlay visibility follows the instant replay toggle, not capture health.
         self.replay_indicator.set_state(
-            replay_enabled,
+            bool(self.cfg.get('replay_enabled', True)),
             bool(self.cfg.get('show_replay_indicator', True)),
             self.cfg)
+        if not window_visible:
+            return
         self.update_record_buttons()
         if self._restart_running or self._restart_timer.isActive():
             self.status.setText('Настройки сохранены · применяю…')
@@ -4097,7 +4910,8 @@ class Main(W.QWidget):
         if state != rec.IDLE:
             self.status.setText(f'Запись: {self.recorder.elapsed():.0f} с' + (' · пауза' if state == rec.PAUSED else ''))
         else:
-            st = {'recording': 'работает', 'starting': 'подготовка', 'stopped': 'выключен', 'restarting': 'восстановление', 'error': 'ошибка'}.get(self.engine.capture_state(), self.engine.capture_state())
+            capture = self.engine.capture_state()
+            st = {'recording': 'работает', 'starting': 'подготовка', 'stopped': 'выключен', 'restarting': 'восстановление', 'error': 'ошибка'}.get(capture, capture)
             self.status.setText('Мгновенный повтор: ' + st + ' · ' + self.engine.audio_status)
 
     def handle_event(self, k, v):
@@ -4174,9 +4988,9 @@ class Main(W.QWidget):
             print('[sound error]', v, flush=True)
             self.status.setText('Сигнал: ' + str(v))
             # Do not replace the clip progress toast with a sound error.
-            self.tray.showMessage('ClipTool — звук', str(v))
+            self.show_tray_warning('ClipTool — звук', str(v))
         elif k == 'error':
-            self.tray.showMessage('ClipTool', v)
+            self.show_tray_warning('ClipTool', v)
         elif k == 'trim_done':
             self.tray.showMessage('ClipTool', 'Обрезка готова')
             if self.library and self.library.isVisible():
@@ -4243,6 +5057,9 @@ class Main(W.QWidget):
         elif k == 'status':
             self.status.setText(v)
 
+    def show_tray_warning(self, title, text):
+        self.tray.showMessage(title, text, G.QIcon(warning_pixmap(size=48)))
+
     def run_installer(self, path):
         if self.recorder.state != rec.IDLE or self.recorder.finalizing or self._clip_busy:
             self.bus.event.emit('update_failed', 'идёт запись или сохранение, обновите после них')
@@ -4304,6 +5121,7 @@ class Main(W.QWidget):
         if self.library is None:
             self.library = Library(self)
         else:
+            self.library._closed = False
             self.library.refresh()
         self.library.show()
         self.library.raise_()
@@ -4318,13 +5136,13 @@ class Main(W.QWidget):
     def _quick_profile_block(self, layout, prefix, is_record):
         presets = REC_PRESETS if is_record else PRESETS
         box = W.QGroupBox()
-        box.setStyleSheet('QGroupBox {margin-top:0px;}')
-        form = AlignedFormLayout(box, label_width=104)
-        form.setContentsMargins(16, 16, 16, 14)
-        form.setHorizontalSpacing(16)
-        form.setVerticalSpacing(12)
+        box.setStyleSheet('QGroupBox {margin-top:0;padding:0;background:transparent;border:0;}')
+        form = AlignedFormLayout(box, label_width=92)
+        form.setContentsMargins(9, 8, 9, 8)
+        form.setHorizontalSpacing(8)
+        form.setVerticalSpacing(4)
 
-        mon = MonitorPicker(self.cfg.get(prefix + 'monitor_mode', '0'))
+        mon = MonitorPicker(self.cfg.get(prefix + 'monitor_mode', '0'), height=QUICK_CONTROL_HEIGHT)
         mon.selectionChanged.connect(lambda value, k=prefix + 'monitor_mode': self.change({k: value}))
         self._add_form_row(form, 'Мониторы', mon, 92)
         if len(core.get_monitors()) <= 1:
@@ -4333,12 +5151,14 @@ class Main(W.QWidget):
         profile = DetailCombo()
         profile.addItem('Свои настройки')
         profile.addItems(list(presets))
+        profile.setFixedHeight(QUICK_CONTROL_HEIGHT)
         self._add_form_row(form, 'Качество', profile, 92)
 
         h = NumberChoice(prefix + 'height', self.cfg.get(prefix + 'height', 720), 240, 2160)
         fps = NumberChoice(prefix + 'fps', self.cfg.get(prefix + 'fps', 30), 1, 500)
         br = NumberChoice(prefix + 'bitrate_kbps', self.cfg.get(prefix + 'bitrate_kbps', 8000), 500, 80000 if is_record else 50000)
         for w, key in [(h, prefix + 'height'), (fps, prefix + 'fps'), (br, prefix + 'bitrate_kbps')]:
+            w.setFixedHeight(QUICK_CONTROL_HEIGHT)
             w.committed.connect(lambda n, k=key: self.change({k: n}))
         self._add_form_row(form, 'Разрешение', h, 92)
         self._add_form_row(form, 'FPS', fps, 92)
@@ -4359,7 +5179,7 @@ class Main(W.QWidget):
         for w in (h, fps, br):
             w.committed.connect(refresh_profile)
 
-        last_row_height = 38
+        last_row_height = QUICK_CONTROL_HEIGHT
         if not is_record:
             dur = NumberChoice('clip_seconds', self.cfg.get('clip_seconds', 15), 5, 1800)
             dur.setFixedHeight(last_row_height)
@@ -4370,7 +5190,7 @@ class Main(W.QWidget):
             actions.setFixedHeight(last_row_height)
             row = W.QHBoxLayout(actions)
             row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(8)
+            row.setSpacing(5)
             for key, (text, fn, accent) in {
                 'start': ('Начать', self.record_start, True),
                 'pause': ('Пауза', self.record_pause, False),
@@ -4378,9 +5198,8 @@ class Main(W.QWidget):
             }.items():
                 b = W.QPushButton(text)
                 b.setProperty('recordAction', key)
-                b.setObjectName('quickRecordButton')
                 b.setMinimumWidth(0)
-                b.setFixedHeight(34)
+                b.setFixedHeight(last_row_height)
                 b.setSizePolicy(W.QSizePolicy.Policy.Expanding, W.QSizePolicy.Policy.Fixed)
                 if accent:
                     b.setProperty('accent', True)
@@ -4407,66 +5226,88 @@ class Main(W.QWidget):
         self.panel = p
         p.setWindowTitle('ClipTool')
         l = W.QVBoxLayout(p)
-        l.setContentsMargins(18, 16, 18, 16)
-        l.setSpacing(13)
+        l.setContentsMargins(13, 10, 13, 10)
+        l.setSpacing(8)
 
         top_card = W.QFrame()
         top_card.setObjectName('quickTopCard')
-        top_layout = W.QVBoxLayout(top_card)
-        top_layout.setContentsMargins(14, 12, 14, 12)
-        top_layout.setSpacing(0)
+        top_layout = W.QHBoxLayout(top_card)
+        top_layout.setContentsMargins(12, 8, 12, 8)
+        top_layout.setSpacing(10)
+        mark = W.QLabel()
+        mark.setPixmap(make_playback_icon(color='#a673f1', size=28).pixmap(28, 28))
+        top_layout.addWidget(mark)
+        header_text = W.QVBoxLayout()
+        header_text.setContentsMargins(0, 0, 0, 0)
+        header_text.setSpacing(1)
         heading = W.QLabel('ClipTool')
-        heading.setObjectName('quickTitle')
+        heading.setObjectName('quickBrandLabel')
+        heading.setIndent(0)
         heading.setProperty('themeRole', 'quickBrand')
-        heading.setAlignment(C.Qt.AlignmentFlag.AlignCenter)
-        top_layout.addWidget(heading)
-        l.addWidget(top_card)
-
-        mini_status = W.QLabel('Готов к сохранению клипа' if self.cfg.get('replay_enabled') else 'Мгновенный повтор выключен')
+        header_text.addWidget(heading)
+        mini_status = W.QLabel()
         mini_status.setObjectName('miniStatus')
-        mini_status.setAlignment(C.Qt.AlignmentFlag.AlignCenter)
-        l.addWidget(mini_status)
+        mini_status.setIndent(0)
+        header_text.addWidget(mini_status)
+        top_layout.addLayout(header_text, 1)
 
-        c = W.QCheckBox('Мгновенный повтор')
+        c = ReplayToggle()
+        c.setAccessibleName('Мгновенный повтор')
         c.setChecked(self.cfg.get('replay_enabled'))
         c.toggled.connect(lambda x: self.change({'replay_enabled': x}))
-        l.addWidget(c)
+        replay_label = lambda active: 'Повтор включён' if active else 'Повтор выключен'
+        mini_status.setText(replay_label(c.isChecked()))
+        c.toggled.connect(lambda active: mini_status.setText(replay_label(active)))
+        top_layout.addWidget(c, 0, C.Qt.AlignmentFlag.AlignVCenter)
+        l.addWidget(top_card)
 
         tabs = W.QTabWidget()
         tabs.setSizePolicy(W.QSizePolicy.Policy.Preferred, W.QSizePolicy.Policy.Maximum)
         l.addWidget(tabs)
 
-        page1 = W.QWidget(); v1 = W.QVBoxLayout(page1); v1.setContentsMargins(8, 8, 8, 8); v1.setSpacing(8)
+        page1 = W.QWidget(); v1 = W.QVBoxLayout(page1); v1.setContentsMargins(5, 5, 5, 5)
         self._quick_profile_block(v1, '', False)
         tabs.addTab(page1, 'Повтор')
 
-        page2 = W.QWidget(); v2 = W.QVBoxLayout(page2); v2.setContentsMargins(8, 8, 8, 8); v2.setSpacing(8)
+        page2 = W.QWidget(); v2 = W.QVBoxLayout(page2); v2.setContentsMargins(5, 5, 5, 5)
         self._quick_profile_block(v2, 'rec_', True)
         tabs.addTab(page2, 'Запись')
+        tabs.currentChanged.connect(lambda index: c.setVisible(index == 0))
 
-        for key, label, hi in [('mic_volume', 'Микрофон', 200), ('system_volume', 'Игра и система', 200), ('save_sound_volume', 'Сигнал', 100)]:
-            self.slider_row(l, label, key, 0, hi)
+        volumes = [('mic_volume', 'Микрофон', 200), ('system_volume', 'Игра и система', 200),
+                   ('save_sound_volume', 'Громкость уведомления', 100)]
+        audio_card = W.QFrame()
+        audio_card.setObjectName('quickAudioCard')
+        audio_layout = W.QVBoxLayout(audio_card)
+        audio_layout.setContentsMargins(11, 6, 11, 6)
+        audio_layout.setSpacing(4)
+        p.ensurePolished()
+        label_width = max(p.fontMetrics().horizontalAdvance(label) for _, label, _ in volumes) + 2
+        for key, label, hi in volumes:
+            self.slider_row(audio_layout, label, key, 0, hi, compact_label_width=label_width)
+        l.addWidget(audio_card)
 
         actions = W.QGridLayout()
-        actions.setSpacing(8)
+        actions.setSpacing(5)
+        for column in range(6):
+            actions.setColumnStretch(column, 1)
         l.addLayout(actions)
         buttons = [
-            ('Папка клипов', lambda: self.open_folder('save_dir')),
-            ('Папка записей', lambda: self.open_folder('rec_dir')),
-            ('Библиотека', self.open_library),
-            ('Меню', self.show),
-            ('Выход', self.quit),
+            ('Папка клипов', lambda: self.open_folder('save_dir'), 0, 0, 3),
+            ('Папка записей', lambda: self.open_folder('rec_dir'), 0, 3, 3),
+            ('Библиотека', self.open_library, 1, 0, 2),
+            ('Меню', self.show, 1, 2, 2),
+            ('Выход', self.quit, 1, 4, 2),
         ]
-        for idx, (text, fn) in enumerate(buttons):
+        for text, fn, row, column, span in buttons:
             b = W.QPushButton(text)
             b.clicked.connect(lambda _, f=fn: (p.close(), f()))
-            b.setMinimumHeight(36)
-            span = 2 if idx == 4 else 1
-            actions.addWidget(b, idx // 2, idx % 2, 1, span)
-            if idx == 4:
+            b.setFixedHeight(QUICK_CONTROL_HEIGHT)
+            actions.addWidget(b, row, column, 1, span)
+            if fn == self.quit:
                 b.setStyleSheet('color:#f18a98')
 
-        p.resize(400, p.sizeHint().height())
+        p.resize(368, p.sizeHint().height())
         pos = G.QCursor.pos()
         area = G.QGuiApplication.screenAt(pos).availableGeometry()
         p.move(max(area.left(), min(pos.x() - p.width(), area.right() - p.width())), max(area.top(), min(pos.y() - p.height(), area.bottom() - p.height())))
@@ -4488,7 +5329,7 @@ class Main(W.QWidget):
 
     def quit(self):
         if self.recorder.state != rec.IDLE or self.recorder.finalizing:
-            return W.QMessageBox.warning(self, 'ClipTool', 'Сначала завершите запись и дождитесь сохранения')
+            return show_warning(self, 'ClipTool', 'Сначала завершите запись и дождитесь сохранения')
         self.quitting = True
         self.hotkey_timer.stop()
         self.theme_timer.stop()
@@ -4497,6 +5338,10 @@ class Main(W.QWidget):
         if self.library is not None:
             self.library._seek_timer.stop()
             self.library._prime_timeout.stop()
+            self.library._preview_timer.stop()
+            self.library._stop_prefetch()
+            if self.library._preview_process is not None:
+                self.library._preview_process.cancel()
         self.clip_toast.hide()
         self.record_toast.hide()
         self.tray.hide()
@@ -4589,6 +5434,8 @@ def main():
     app = W.QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setStyle('Fusion')
+    for effect in (C.Qt.UIEffect.UI_AnimateCombo, C.Qt.UIEffect.UI_AnimateMenu, C.Qt.UIEffect.UI_FadeMenu):
+        app.setEffectEnabled(effect, False)
     load_ui_font(app)
     wheel_filter = SettingsWheelFilter(app)
     app.installEventFilter(wheel_filter)
@@ -4598,20 +5445,20 @@ def main():
         try:
             Path(cfg['save_dir']).mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            W.QMessageBox.warning(
+            show_warning(
                 None, 'ClipTool',
                 f'Не удалось создать папку клипов по умолчанию. Выберите папку в настройках.\n{exc}'
             )
     app.setWindowIcon(G.QIcon(str(core.BASE / 'cliptool.ico')))
     ffmpeg = core.find_ffmpeg()
     if not ffmpeg:
-        W.QMessageBox.critical(None, 'ClipTool', 'FFmpeg не найден')
+        show_warning(None, 'ClipTool', 'FFmpeg не найден', icon=W.QMessageBox.Icon.Critical)
         return
     if not str(cfg.get('rec_dir') or '').strip():
         try:
             rec.recordings_dir(cfg).mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            W.QMessageBox.warning(
+            show_warning(
                 None, 'ClipTool',
                 f'Не удалось создать папку записей. Выберите папку в настройках.\n{exc}'
             )

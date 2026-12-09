@@ -1,8 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('applepay.mp3', '.')]
-binaries = [('C:/Users/Erick/AppData/Local/Microsoft/WinGet/Packages/Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe/ffmpeg-9.1-full_build/bin/ffmpeg.exe', '.')]
+datas = [('ffmpeg-multi-gpu', 'ffmpeg-multi-gpu'), ('applepay.mp3', '.'), ('fonts', 'fonts')]
+binaries = [('C:/Users/Erick/OneDrive/Desktop/ClipTool/ffmpeg/ffmpeg.exe', '.')]
 hiddenimports = ['PySide6.QtMultimedia', 'PySide6.QtMultimediaWidgets']
 tmp_ret = collect_all('pyaudiowpatch')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]

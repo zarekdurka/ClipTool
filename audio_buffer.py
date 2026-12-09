@@ -1,3 +1,4 @@
+import bisect
 import collections
 import os
 import re
@@ -8,10 +9,83 @@ import threading
 import time
 import wave
 
-import numpy as np
 import pyaudiowpatch as pyaudio
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+class _Spool:
+    """Копия звука на диске для длинной записи экрана.
+
+    Обычный буфер держит в памяти только последние секунды, а полная запись может идти
+    часами, поэтому для неё звук пишется на диск «сырым» PCM вместе с индексом
+    (когда пришёл кусок и где он лежит в файле). Потом нужный отрезок собирается по времени
+    тем же способом, что и для клипов. Если диск переполнился, запись звука молча
+    прекращается (видео при этом продолжает писаться)."""
+
+    def __init__(self, path, rate, channels):
+        self.path = str(path)
+        self.rate = rate
+        self.channels = channels
+        self.f = open(self.path, "wb")
+        self.ts, self.pos, self.cnt = [], [], []
+        self.frames = 0
+        self.paused = False
+        self.failed = False
+        self.lock = threading.Lock()
+
+    def write(self, t0, pcm, count):
+        if self.paused or self.failed or self.f is None:
+            return
+        try:
+            with self.lock:
+                self.f.write(pcm)
+                self.ts.append(t0)
+                self.pos.append(self.frames)
+                self.cnt.append(count)
+                self.frames += count
+        except (OSError, ValueError):
+            self.failed = True
+
+    def close(self):
+        with self.lock:
+            if self.f is not None:
+                try:
+                    self.f.close()
+                except OSError:
+                    pass
+                self.f = None
+
+    def read(self, start, n):
+        """n кадров, начиная с момента start (там, где звука не было, тишина)."""
+        import numpy as np
+
+        out = np.zeros((max(n, 0), self.channels), dtype=np.int16)
+        if n <= 0:
+            return out
+        end = start + n / self.rate
+        with self.lock:
+            if self.f is not None:
+                self.f.flush()
+            i = bisect.bisect_left(self.ts, start - 0.5)
+            j = bisect.bisect_left(self.ts, end)
+            items = list(zip(self.ts[i:j], self.pos[i:j], self.cnt[i:j]))
+        if not items:
+            return out
+        with open(self.path, "rb") as rf:
+            for t0, pos, cnt in items:
+                i0 = int(round((t0 - start) * self.rate))
+                s = max(0, -i0)
+                e = min(cnt, n - i0)
+                if e > s:
+                    rf.seek((pos + s) * self.channels * 2)
+                    buf = rf.read((e - s) * self.channels * 2)
+                    got = len(buf) // (self.channels * 2)
+                    if got:
+                        out[i0 + s:i0 + s + got] = np.frombuffer(
+                            buf[:got * self.channels * 2], dtype=np.int16
+                        ).reshape(-1, self.channels)
+        return out
 
 
 class _Source:
@@ -24,33 +98,107 @@ class _Source:
         self.channels = 2
         self.last_end = 0.0
         self.stream = None
+        self.spool = None  # _Spool, пока идёт полная запись
+        self.pa_offsets = collections.deque(maxlen=100)  # времена в порядке прихода
+        self.sorted_offsets = []
 
-    def add(self, data):
-        a = np.frombuffer(data, dtype=np.int16).reshape(-1, self.channels).copy()
-        dur = len(a) / self.rate
+    def add(self, data, time_info=None):
+        # PortAudio delivers immutable bytes, which both buffers can use directly.
+        pcm = data if isinstance(data, bytes) else bytes(data)
+        frames = len(pcm) // (2 * self.channels)
+        dur = frames / self.rate
         now = time.time()
-        t0 = now - dur
+        adc = time_info.get("input_buffer_adc_time") if time_info else 0.0
+        cur = time_info.get("current_time") if time_info else 0.0
+        if adc and cur:
+            # adc/current_time - метки по часам PortAudio (когда кусок реально пришёл с
+            # устройства), а не по моменту, когда питоновский колбэк успел отработать (а это
+            # может «дрожать», особенно пока ffmpeg грузит процессор). Расхождение между
+            # часами PortAudio и часами Windows сглаживаем медианой по последним замерам -
+            # так разовый всплеск задержки не сдвигает звук относительно видео.
+            offset = now - cur
+            if len(self.pa_offsets) == self.pa_offsets.maxlen:
+                oldest = self.pa_offsets.popleft()
+                self.sorted_offsets.pop(bisect.bisect_left(self.sorted_offsets, oldest))
+            self.pa_offsets.append(offset)
+            bisect.insort(self.sorted_offsets, offset)
+            count = len(self.sorted_offsets)
+            mid = count // 2
+            median = self.sorted_offsets[mid]
+            if count % 2 == 0:
+                median = (self.sorted_offsets[mid - 1] + median) / 2
+            t0 = adc + median
+        else:
+            # устройство/драйвер не отдаёт метки PortAudio - работаем по-старому
+            t0 = now - dur
         if abs(t0 - self.last_end) < 0.05:  # убираем дрожание таймера
             t0 = self.last_end
         self.last_end = t0 + dur
         with self.lock:
-            self.chunks.append((t0, a))
+            self.chunks.append((t0, pcm))
             limit = now - self.keep
             while self.chunks and self.chunks[0][0] < limit:
                 self.chunks.popleft()
+        spool = self.spool
+        if spool is not None:
+            spool.write(t0, pcm, frames)
 
     def render(self, start, end):
+        import numpy as np
+
         n = max(int((end - start) * self.rate), 0)
         out = np.zeros((n, self.channels), dtype=np.int16)
         with self.lock:
             items = list(self.chunks)
-        for t0, a in items:
+        frame_bytes = self.channels * 2
+        for t0, pcm in items:
             i0 = int(round((t0 - start) * self.rate))
             s = max(0, -i0)
-            e = min(len(a), n - i0)
+            e = min(len(pcm) // frame_bytes, n - i0)
             if e > s:
-                out[i0 + s:i0 + e] = a[s:e]
+                out[i0 + s:i0 + e] = np.frombuffer(
+                    pcm, dtype=np.int16, count=(e - s) * self.channels,
+                    offset=s * frame_bytes).reshape(-1, self.channels)
         return out
+
+
+def list_devices():
+    """Названия микрофонов и динамиков для выпадающих списков в настройках.
+
+    Возвращает (микрофоны, динамики) - два списка имён устройств, как их
+    показывает Windows (микшер громкости). Открывает и сразу закрывает свой
+    PyAudio, можно звать из окна настроек в любой момент, не мешая записи.
+    """
+    mics, speakers = [], []
+    p = pyaudio.PyAudio()
+    try:
+        try:
+            wasapi_index = p.get_host_api_info_by_type(pyaudio.paWASAPI)["index"]
+        except Exception:
+            wasapi_index = None
+        seen_mics, seen_speakers = set(), set()
+        for i in range(p.get_device_count()):
+            try:
+                d = p.get_device_info_by_index(i)
+            except Exception:
+                continue
+            if wasapi_index is not None and d.get("hostApi") != wasapi_index:
+                continue
+            is_loopback = bool(d.get("isLoopbackDevice"))
+            name = d.get("name")
+            if not name:
+                continue
+            if is_loopback:
+                continue  # это не настоящее устройство, его не показываем для выбора
+            if d.get("maxInputChannels", 0) > 0 and name not in seen_mics:
+                seen_mics.add(name)
+                mics.append(name)
+            if d.get("maxOutputChannels", 0) > 0 and name not in seen_speakers:
+                seen_speakers.add(name)
+                speakers.append(name)
+    finally:
+        p.terminate()
+    return mics, speakers
 
 
 class AudioBuffer:
@@ -60,13 +208,14 @@ class AudioBuffer:
         self.mic = _Source("mic", keep_seconds)
         self.has_system = False
         self.has_mic = False
+        self._mute = []  # окна (с, по) в секундах, где системный звук вырезается из клипов
 
     def _open(self, src, dev):
         src.rate = int(dev["defaultSampleRate"])
         src.channels = int(dev["maxInputChannels"])
 
         def cb(in_data, frame_count, time_info, status):
-            src.add(in_data)
+            src.add(in_data, time_info)
             return (None, pyaudio.paContinue)
 
         src.stream = self.p.open(
@@ -79,11 +228,34 @@ class AudioBuffer:
             stream_callback=cb,
         )
 
-    def start(self):
+    def _find_device(self, wasapi, name, want_input):
+        """Устройство с таким именем (не loopback-копия). None, если не нашли -
+        тогда start() сам возьмёт то, что в Windows стоит по умолчанию."""
+        if not name:
+            return None
+        for i in range(self.p.get_device_count()):
+            try:
+                d = self.p.get_device_info_by_index(i)
+            except Exception:
+                continue
+            if d.get("hostApi") != wasapi["index"] or d.get("isLoopbackDevice"):
+                continue
+            channels = d.get("maxInputChannels" if want_input else "maxOutputChannels", 0)
+            if channels > 0 and d.get("name") == name:
+                return d
+        return None
+
+    def start(self, mic_name=None, speaker_name=None):
+        """mic_name/speaker_name - конкретное устройство по имени (как в Windows),
+        либо None/"" - тогда берётся то, что в системе стоит по умолчанию, как и
+        раньше. Если сохранённое устройство отключили (наушники вынули и т.п.),
+        молча откатываемся на умолчание, а не падаем."""
         self.p = pyaudio.PyAudio()
         wasapi = self.p.get_host_api_info_by_type(pyaudio.paWASAPI)
         try:  # системный звук (то, что играет в колонках/наушниках)
-            spk = self.p.get_device_info_by_index(wasapi["defaultOutputDevice"])
+            spk = self._find_device(wasapi, speaker_name, want_input=False)
+            if spk is None:
+                spk = self.p.get_device_info_by_index(wasapi["defaultOutputDevice"])
             if not spk.get("isLoopbackDevice"):
                 for lb in self.p.get_loopback_device_info_generator():
                     if spk["name"] in lb["name"]:
@@ -93,8 +265,10 @@ class AudioBuffer:
             self.has_system = True
         except Exception as e:
             print("Системный звук не запустился:", e)
-        try:  # микрофон по умолчанию
-            mic = self.p.get_device_info_by_index(wasapi["defaultInputDevice"])
+        try:  # микрофон
+            mic = self._find_device(wasapi, mic_name, want_input=True)
+            if mic is None:
+                mic = self.p.get_device_info_by_index(wasapi["defaultInputDevice"])
             self._open(self.mic, mic)
             self.has_mic = True
         except Exception as e:
@@ -108,20 +282,96 @@ class AudioBuffer:
         if self.p:
             self.p.terminate()
 
+    def mute_system(self, start, end):
+        """Вырезает отрезок из записи системного звука (чтобы в клип не попал писк ClipTool)."""
+        now = time.time()
+        self._mute = [w for w in self._mute if w[1] > now - 300] + [(start, end)]
+
+    def apply_mute(self, arr, start, rate):
+        """Обнуляет в arr (кадры, каналы) отрезки из mute_system; края сглаживаем."""
+        import numpy as np
+
+        for a, b in list(self._mute):
+            i0 = max(int(round((a - start) * rate)), 0)
+            i1 = min(int(round((b - start) * rate)), len(arr))
+            if i1 <= i0:
+                continue
+            fade = min(int(0.01 * rate), (i1 - i0) // 2)
+            arr[i0:i1] = 0
+            if fade > 0 and i0 > 0:
+                ramp = np.linspace(1.0, 0.0, fade, dtype=np.float32)[:, None]
+                lo = max(i0 - fade, 0)
+                seg = arr[lo:i0].astype(np.float32)
+                arr[lo:i0] = (seg * ramp[-len(seg):]).astype(np.int16)
+        return arr
+
+    # ---- запись на диск для полной записи экрана ----
+    def start_spool(self, folder):
+        """Начинает писать звук на диск. Возвращает {"system": _Spool, "mic": _Spool}."""
+        spools = {}
+        for name, src, ok in (("system", self.system, self.has_system),
+                              ("mic", self.mic, self.has_mic)):
+            if ok:
+                try:
+                    sp = _Spool(os.path.join(folder, f"{name}.pcm"), src.rate, src.channels)
+                except OSError:
+                    continue
+                src.spool = sp
+                spools[name] = sp
+        return spools
+
+    def detach_spool(self):
+        """Перестаёт писать на диск (уже записанное остаётся в самих _Spool)."""
+        for src in (self.system, self.mic):
+            sp, src.spool = src.spool, None
+            if sp is not None:
+                sp.close()
+
+    def _write_wav_from_spool(self, name, spool, path, start, end, block_seconds=20):
+        """Отрезок [start, end] из диска в wav кусками, чтобы не держать час звука в памяти."""
+        total = max(int((end - start) * spool.rate), 0)
+        block = int(block_seconds * spool.rate)
+        with wave.open(path, "wb") as w:
+            w.setnchannels(spool.channels)
+            w.setsampwidth(2)
+            w.setframerate(spool.rate)
+            done = 0
+            while done < total:
+                n = min(block, total - done)
+                t = start + done / spool.rate
+                chunk = spool.read(t, n)
+                if name == "system":
+                    chunk = self.apply_mute(chunk, t, spool.rate)
+                w.writeframes(chunk)
+                done += n
+
+    def dump_wavs_from_spool(self, folder, spools, start, end):
+        res = []
+        for name in ("system", "mic"):
+            sp = spools.get(name)
+            if sp is None:
+                continue
+            p = os.path.join(folder, f"{name}_out.wav")
+            self._write_wav_from_spool(name, sp, p, start, end)
+            res.append((name, p))
+        return res
+
     @staticmethod
     def _write_wav(path, arr, rate):
         with wave.open(path, "wb") as w:
             w.setnchannels(arr.shape[1])
             w.setsampwidth(2)
             w.setframerate(rate)
-            w.writeframes(arr.tobytes())
+            w.writeframes(arr)
 
     def dump_wavs(self, folder, start, end):
         """Сохраняет отрезок звука в wav-файлы (для проверки и для склейки)."""
         res = []
         if self.has_system:
             p = os.path.join(folder, "system.wav")
-            self._write_wav(p, self.system.render(start, end), self.system.rate)
+            arr = self.system.render(start, end)
+            self._write_wav(p, self.apply_mute(arr, start, self.system.rate), self.system.rate)
+            del arr
             res.append(("system", p))
         if self.has_mic:
             p = os.path.join(folder, "mic.wav")
@@ -142,29 +392,36 @@ class AudioBuffer:
             if not tracks:
                 shutil.copyfile(video_in, video_out)
                 return
-            cmd = [ffmpeg, "-y", "-i", video_in]
-            for path, _ in tracks:
-                cmd += ["-i", path]
-            parts = []
-            for i, (_, vol) in enumerate(tracks, start=1):
-                parts.append(
-                    f"[{i}:a]aresample=48000,"
-                    f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
-                    f"volume={vol}[a{i}]"
-                )
-            if len(tracks) == 1:
-                parts.append("[a1]anull[aout]")
-            else:
-                ins = "".join(f"[a{i}]" for i in range(1, len(tracks) + 1))
-                parts.append(f"{ins}amix=inputs={len(tracks)}:normalize=0[aout]")
-            cmd += ["-filter_complex", ";".join(parts),
-                    "-map", "0:v", "-map", "[aout]",
-                    "-c:v", "copy", "-c:a", "aac", "-b:a", "160k",
-                    "-shortest", video_out]
-            subprocess.run(cmd, check=True, creationflags=NO_WINDOW,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.run_mux(video_in, video_out, tracks, ffmpeg)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    @staticmethod
+    def run_mux(video_in, video_out, tracks, ffmpeg="ffmpeg", faststart=False):
+        """tracks: [(wav-файл, громкость)]. Видео копируется без перекодирования."""
+        cmd = [ffmpeg, "-y", "-i", video_in]
+        for path, _ in tracks:
+            cmd += ["-i", path]
+        parts = []
+        for i, (_, vol) in enumerate(tracks, start=1):
+            parts.append(
+                f"[{i}:a]aresample=48000,"
+                f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"volume={vol}[a{i}]"
+            )
+        if len(tracks) == 1:
+            parts.append("[a1]anull[aout]")
+        else:
+            ins = "".join(f"[a{i}]" for i in range(1, len(tracks) + 1))
+            parts.append(f"{ins}amix=inputs={len(tracks)}:normalize=0[aout]")
+        cmd += ["-filter_complex", ";".join(parts),
+                "-map", "0:v", "-map", "[aout]",
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-shortest"]
+        if faststart:
+            cmd += ["-movflags", "+faststart"]
+        cmd += [video_out]
+        subprocess.run(cmd, check=True, creationflags=NO_WINDOW,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def probe_duration(path, ffprobe="ffprobe", ffmpeg=None):

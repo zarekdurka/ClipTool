@@ -1,0 +1,10 @@
+ClipTool D3D11 capture helper
+
+This executable is a reduced build of FFmpeg 8.0.1 with the ClipTool D3D11 stack filter.
+FFmpeg and the new filter are distributed under LGPL version 2.1 or later.
+See COPYING.LGPLv2.1 and COPYING.LGPLv3.
+AMD Advanced Media Framework headers are used under their license in AMF-LICENSE.txt.
+The NVIDIA ffnvcodec headers carry their license in the individual source files.
+
+The matching ClipTool-Dual-Recovery-source.zip contains the complete FFmpeg source archive,
+the NVIDIA and AMD headers, the new filter source, and the build scripts.

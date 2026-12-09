@@ -1,8 +1,5 @@
-customtkinter
-pystray
-pillow
-numpy
+PySide6
 pyaudiowpatch
+numpy
+pillow
 pyinstaller
-opencv-python-headless
-tkinterdnd2

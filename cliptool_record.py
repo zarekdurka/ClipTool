@@ -55,8 +55,7 @@ class FullRecorder:
         self.state = IDLE
         self.finalizing = 0          # сколько записей сейчас досохраняется в фоне
         self.encoders = core.usable_encoders(ffmpeg)
-        saved = cfg.get("video_encoder")
-        self.enc_i = next((i for i, (n, _) in enumerate(self.encoders) if n == saved), 0)
+        self.enc_i = core.capture_encoder_index(self.encoders, cfg.get("video_encoder"))
         self._reset_session()
 
     # ---------- состояние ----------
@@ -67,6 +66,9 @@ class FullRecorder:
         self.proc = None
         self.part_path = None
         self.part_started = 0.0
+        self.gpu_path = None
+        self.part_progress = 0.0
+        self.part_bytes = 0
         self.active_total = 0.0      # сколько секунд запись реально шла (без пауз)
         self.active_since = 0.0
         self.quick_fails = 0
@@ -162,27 +164,41 @@ class FullRecorder:
     # ---------- ffmpeg ----------
     def _cmd(self, path):
         name, args = self.encoders[self.enc_i]
-        return core.build_capture_cmd(self.ffmpeg, capture_settings(self.cfg), name, args,
-                                      ["-f", "mpegts", str(path)])
+        settings = capture_settings(self.cfg)
+        output = ["-f", "mpegts", str(path)]
+        cmd, self.gpu_path = core.build_gpu_capture_cmd(self.ffmpeg, settings, name, args, output)
+        return cmd or core.build_capture_cmd(self.ffmpeg, settings, name, args, output)
 
     def _start_part(self):
         path = self.session / f"part_{len(self.parts) + 1:03d}.ts"
         try:
             log_path = core.DATA / "ffmpeg_rec.log"
             big = log_path.exists() and log_path.stat().st_size > 2_000_000
-            log = open(log_path, "wb" if big else "ab")
-            log.write(f"\n--- {datetime.now():%H:%M:%S} {self.encoders[self.enc_i][0]} ---\n"
-                      .encode("utf-8"))
-            self.proc = subprocess.Popen(
-                self._cmd(path), stdin=subprocess.PIPE, stdout=log, stderr=log,
-                creationflags=core.capture_flags(self.cfg))
-            log.close()  # у ffmpeg своя копия дескриптора
+            with open(log_path, "wb" if big else "ab") as log:
+                while True:
+                    cmd = self._cmd(path)
+                    diagnostic = core.capture_log_line(cmd, self.gpu_path)
+                    log.write(f"\n--- {datetime.now():%H:%M:%S} {diagnostic} ---\n".encode("utf-8"))
+                    log.flush()
+                    try:
+                        self.proc = subprocess.Popen(
+                            cmd, stdin=subprocess.PIPE, stdout=log, stderr=log,
+                            creationflags=core.capture_flags(self.cfg))
+                    except OSError as exc:
+                        if self.gpu_path is None:
+                            raise
+                        log.write(f"Не удалось запустить FFmpeg: {exc}\n".encode("utf-8"))
+                        core.disable_gpu_capture(self.gpu_path, self.log)
+                    else:
+                        break
         except OSError as e:
             self.log(f"[!] ffmpeg для записи не запустился: {e}")
             self.proc = None
             return False
         self.part_path = path
         self.part_started = self.active_since = time.time()
+        self.part_progress = time.monotonic()
+        self.part_bytes = 0
         return True
 
     def _stop_proc(self):
@@ -219,6 +235,18 @@ class FullRecorder:
         for sp in self.spools.values():
             sp.paused = flag
 
+    def _gpu_part_stalled(self):
+        try:
+            size = self.part_path.stat().st_size
+        except OSError:
+            size = 0
+        now = time.monotonic()
+        if size > self.part_bytes:
+            self.part_bytes = size
+            self.part_progress = now
+        timeout = core.SEGMENT_STALL_SECONDS if self.part_bytes else core.CAPTURE_STARTUP_SECONDS
+        return now - self.part_progress > timeout
+
     def _watch(self, session):
         """Следит за ffmpeg: если он упал, пробует другой кодировщик или перезапускается."""
         while True:
@@ -229,7 +257,8 @@ class FullRecorder:
                 if self.state != RECORDING or self.proc is None:
                     continue
                 code = self.proc.poll()
-                if code is None:
+                stalled = code is None and self.gpu_path and self._gpu_part_stalled()
+                if code is None and not stalled:
                     if not self.confirmed and time.time() - self.part_started > 10:
                         self.confirmed = True  # стабильно работает - запоминаем для повтора и записи
                         name = self.encoders[self.enc_i][0]
@@ -238,8 +267,21 @@ class FullRecorder:
                             core.save_encoder_choice(name)
                     continue
                 lived = time.time() - self.part_started
-                self.log(f"[rec] ffmpeg остановился сам (код {code}) через {lived:.0f} с")
+                if stalled:
+                    self.log("[rec] GPU-захват перестал выдавать кадры")
+                    try:
+                        self.proc.kill()
+                    except OSError:
+                        pass
+                else:
+                    self.log(f"[rec] ffmpeg остановился сам (код {code}) через {lived:.0f} с")
                 self._finish_part()
+                if self.gpu_path:
+                    core.disable_gpu_capture(self.gpu_path, self.log)
+                    if self._start_part():
+                        continue
+                    self.log("[!] запись остановилась: ffmpeg не удалось перезапустить")
+                    break
                 self.quick_fails = self.quick_fails + 1 if lived < 8 else 0
                 if self.quick_fails >= 2:
                     if self.enc_i + 1 < len(self.encoders):

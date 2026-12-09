@@ -5,7 +5,7 @@
 ; Собирается программой Inno Setup Compiler через build.bat.
 
 #define MyAppName "ClipTool"
-#define MyAppVersion "1.8"
+#define MyAppVersion "2.0"
 #define MyAppExeName "ClipTool.exe"
 
 [Setup]
