@@ -1,4 +1,4 @@
-﻿import sys, os, ctypes, json, threading, time, subprocess, tempfile, winreg, hashlib
+﻿import sys, os, ctypes, json, threading, time, subprocess, tempfile, winreg, hashlib, re
 from pathlib import Path
 from stat import FILE_ATTRIBUTE_REPARSE_POINT
 from PySide6 import QtCore as C, QtGui as G, QtWidgets as W
@@ -57,8 +57,11 @@ QLabel {background:transparent;}
 QGroupBox {background:#211c2e;border:1px solid #30283e;border-radius:14px;margin-top:18px;padding:16px;}
 QGroupBox#indicatorSettingsBox {background:#faf8fd;border:1px solid #e7e0f0;}
 QGroupBox#indicatorSettingsBox[locked="true"] {background:#efedf2;border-color:#d7d3dd;color:#a6a1ad;}
+QGroupBox#recordSettingsBox[locked="true"] {background:rgba(239,237,242,205);border-color:#d7d3dd;color:#a6a1ad;}
 QGroupBox#indicatorSettingsBox[locked="true"] QComboBox,QGroupBox#indicatorSettingsBox[locked="true"] QSlider,QGroupBox#indicatorSettingsBox[locked="true"] QLabel {color:#a6a1ad;}
+QGroupBox#recordSettingsBox[locked="true"] QComboBox,QGroupBox#recordSettingsBox[locked="true"] QSlider,QGroupBox#recordSettingsBox[locked="true"] QLabel {color:#a6a1ad;}
 QGroupBox#indicatorSettingsBox[locked="true"] QComboBox {background:#e6e3e9;border-color:#d8d4dd;color:#a6a1ad;}
+QGroupBox#recordSettingsBox[locked="true"] QComboBox:disabled, QGroupBox#recordSettingsBox[locked="true"] QPushButton#monitorPickerButton:disabled {background:#e6e3e9;border-color:#d8d4dd;color:#a6a1ad;}
 QGroupBox#indicatorSettingsBox[locked="true"] QSlider::groove:horizontal {background:#d9d5df;}
 QGroupBox#indicatorSettingsBox[locked="true"] QSlider::handle:horizontal {background:#b9b4c1;}
 QGroupBox::title {subcontrol-origin:margin;left:16px;padding:0 6px;color:#b9aecb;}
@@ -211,8 +214,11 @@ QFrame#libraryHeader,QFrame#quickTopCard,QFrame#libraryInfoCard,QFrame#libraryLi
 QPushButton[libraryAction="true"]:enabled:!hover:!pressed {background:#ffffff;}
 QGroupBox#indicatorSettingsBox {background:#faf8fd;border:1px solid #e7e0f0;}
 QGroupBox#indicatorSettingsBox[locked="true"] {background:#efedf2;border-color:#d7d3dd;color:#a6a1ad;}
+QGroupBox#recordSettingsBox[locked="true"] {background:rgba(239,237,242,205);border-color:#d7d3dd;color:#a6a1ad;}
 QGroupBox#indicatorSettingsBox[locked="true"] QComboBox {background:#e6e3e9;border-color:#d8d4dd;color:#a6a1ad;}
+QGroupBox#recordSettingsBox[locked="true"] QComboBox:disabled, QGroupBox#recordSettingsBox[locked="true"] QPushButton#monitorPickerButton:disabled {background:#e6e3e9;border-color:#d8d4dd;color:#a6a1ad;}
 QGroupBox#indicatorSettingsBox[locked="true"] QLabel {color:#a6a1ad;}
+QGroupBox#recordSettingsBox[locked="true"] QLabel {color:#a6a1ad;}
 QGroupBox#indicatorSettingsBox[locked="true"] QSlider::groove:horizontal {background:#d9d5df;}
 QGroupBox#indicatorSettingsBox[locked="true"] QSlider::handle:horizontal {background:#b9b4c1;}
 QPushButton#monitorPickerButton {background:#f0edf6;color:#292337;border:1px solid #ded8e9;border-radius:10px;padding:0 34px 0 12px;text-align:left;min-height:36px;max-height:36px;}
@@ -231,8 +237,11 @@ QFrame#sidebar {background:#191523;border:1px solid #30283e;border-radius:16px;}
 QFrame#replayCard {background:#211c2e;border:1px solid #30283e;border-radius:12px;}
 QGroupBox#indicatorSettingsBox {background:#211c2e;border:1px solid #3a304a;}
 QGroupBox#indicatorSettingsBox[locked="true"] {background:#292533;border-color:#40394b;color:#8f899b;}
+QGroupBox#recordSettingsBox[locked="true"] {background:rgba(41,37,51,205);border-color:#40394b;color:#8f899b;}
 QGroupBox#indicatorSettingsBox[locked="true"] QComboBox {background:#332f3b;border-color:#484252;color:#8f899b;}
+QGroupBox#recordSettingsBox[locked="true"] QComboBox:disabled, QGroupBox#recordSettingsBox[locked="true"] QPushButton#monitorPickerButton:disabled {background:#332f3b;border-color:#484252;color:#8f899b;}
 QGroupBox#indicatorSettingsBox[locked="true"] QLabel {color:#8f899b;}
+QGroupBox#recordSettingsBox[locked="true"] QLabel {color:#8f899b;}
 QGroupBox#indicatorSettingsBox[locked="true"] QSlider::groove:horizontal {background:#484252;}
 QGroupBox#indicatorSettingsBox[locked="true"] QSlider::handle:horizontal {background:#777181;}
 QPushButton#navButton {color:#c9c1d8;text-align:left;padding:12px 14px;background:transparent;border:1px solid transparent;border-radius:10px;}
@@ -242,6 +251,10 @@ QPushButton#navButton:checked,QPushButton#navButton[navActive="true"] {backgroun
     header_top, header_bottom, surface, edge, track = (
         ('#f9f4ff', '#e9dcff', '#ffffff', '#d6c6ef', '#ece4f7') if theme == 'light'
         else ('#3c2b59', '#2b2140', '#211b32', '#504065', '#191424')
+    )
+    library_text, library_hover, library_pressed = (
+        ('#302044', '#eee5fc', '#ded3f4') if theme == 'light'
+        else ('#ece8f5', '#403451', '#50406a')
     )
     result += f"""
 QWidget#quickPanel QFrame#quickTopCard {{
@@ -263,10 +276,10 @@ QWidget#quickPanel QTabBar::tab:selected {{
     color:white;
 }}
 QPushButton#openLibraryButton {{
-    background:#ffffff;color:#302044;border:1px solid {edge};font-weight:700;
+    background:{surface};color:{library_text};border:1px solid {edge};font-weight:700;
 }}
-QPushButton#openLibraryButton:hover {{background:#eee5fc;}}
-QPushButton#openLibraryButton:pressed {{background:#ded3f4;}}
+QPushButton#openLibraryButton:hover {{background:{library_hover};}}
+QPushButton#openLibraryButton:pressed {{background:{library_pressed};}}
 """
     for key, data in assets.items():
         file = folder / (key + '.svg')
@@ -538,6 +551,7 @@ class SettingsScrollArea(W.QScrollArea):
     def __init__(self):
         super().__init__()
         self._top_fade = SettingsEdgeFade(self, True)
+        self._bottom_fade = SettingsEdgeFade(self, False)
         self.setVerticalScrollBar(AccentScrollBar(self))
         self.viewport().installEventFilter(self)
         self.verticalScrollBar().valueChanged.connect(self._layout_fades)
@@ -557,10 +571,14 @@ class SettingsScrollArea(W.QScrollArea):
         viewport = self.viewport()
         height = min(72, viewport.height() // 3)
         bar = self.verticalScrollBar()
-        distance = bar.value() - bar.minimum()
-        self._top_fade.setGeometry(0, 0, viewport.width(), height)
-        strength = min(1.0, max(0.55, distance / 80.0)) if height and distance else 0.0
-        self._top_fade.set_strength(strength, immediate=immediate or not self.isVisible())
+        edges = (
+            (self._top_fade, 0, bar.value() - bar.minimum()),
+            (self._bottom_fade, viewport.height() - height, bar.maximum() - bar.value()),
+        )
+        for fade, y, distance in edges:
+            fade.setGeometry(0, y, viewport.width(), height)
+            strength = min(1.0, max(0.55, distance / 80.0)) if height and distance else 0.0
+            fade.set_strength(strength, immediate=immediate or not self.isVisible())
 
 
 def configure_rounded_dropdown(popup):
@@ -592,8 +610,9 @@ def place_popup_with_gap(anchor, popup):
 
 
 class DetailCombo(W.QComboBox):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, tooltips=True):
         super().__init__(parent)
+        self._item_tooltips = tooltips
         self.setProperty('animatedArrow', True)
         self._arrow_angle = 0.0
         self._arrow_animation = C.QVariantAnimation(self)
@@ -621,7 +640,8 @@ class DetailCombo(W.QComboBox):
         self.setMaxVisibleItems(7)
         self.setSizeAdjustPolicy(W.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.setMinimumContentsLength(12)
-        self.currentTextChanged.connect(self.setToolTip)
+        if tooltips:
+            self.currentTextChanged.connect(self.setToolTip)
 
     def eventFilter(self, obj, event):
         if obj is getattr(self, '_popup', None):
@@ -674,58 +694,50 @@ class DetailCombo(W.QComboBox):
         metrics = view.fontMetrics()
         desired = max([self.width()] + [metrics.horizontalAdvance(self.itemText(i)) + 48 for i in range(self.count())])
         view.setMinimumWidth(min(desired, available))
-        for i in range(self.count()):
-            self.setItemData(i, self.itemText(i), C.Qt.ItemDataRole.ToolTipRole)
+        if self._item_tooltips:
+            for i in range(self.count()):
+                self.setItemData(i, self.itemText(i), C.Qt.ItemDataRole.ToolTipRole)
         super().showPopup()
         place_popup_with_gap(self, view.window())
 
 
 
-VIDEO_OPTIONS = {
-    'height': [240, 360, 480, 720, 1080, 1440, 2160],
-    'fps': [10, 15, 24, 25, 30, 48, 50, 60, 90, 120, 144, 165, 180, 240, 300, 360, 500],
-    'bitrate_kbps': [500, 1000, 2000, 3000, 5000, 6000, 8000, 10000, 12000, 15000, 16000, 20000, 25000, 30000, 40000, 50000, 60000, 80000],
-    'clip_seconds': [5, 10, 15, 20, 30, 45, 60, 90, 120, 150, 180, 240, 300, 420, 600, 900, 1200, 1800],
-}
-
 class NumberChoice(DetailCombo):
-    """Список готовых значений, в поле которого можно просто напечатать своё число.
-    Значение применяется по Enter или когда поле потеряло фокус; число вне диапазона
-    приводится к ближайшей границе (у высоты ещё и к чётному)."""
+    """Готовые значения с ручным вводом только для длительности клипа."""
     committed = C.Signal(int)
 
-    def __init__(self, key, value, lo, hi):
-        super().__init__()
+    def __init__(self, key, value, lo, hi, *, options=None):
         base = key.removeprefix('rec_')
+        super().__init__(tooltips=base == 'clip_seconds')
         self.lo, self.hi = lo, hi
-        self.even = base == 'height'
-        self.options = tuple(n for n in VIDEO_OPTIONS[base] if lo <= n <= hi)
-        self.setEditable(True)
-        self.setInsertPolicy(W.QComboBox.InsertPolicy.NoInsert)
-        edit = self.lineEdit()
-        edit.setValidator(G.QIntValidator(0, 10 ** len(str(hi)) - 1, edit))
-        edit.setMaxLength(len(str(hi)))
-        # рамку и фон рисует сам список, у вложенного поля они не нужны
-        edit.setStyleSheet('background:transparent;border:0;padding:0;margin:0;min-height:0;')
-        edit.setPlaceholderText(f'{lo}–{hi}')
-        edit.editingFinished.connect(self.commit_text)
+        options = core.VIDEO_OPTIONS[base] if options is None else options
+        self.options = tuple(n for n in options if lo <= n <= hi)
+        if base == 'clip_seconds':
+            self.setEditable(True)
+            self.setInsertPolicy(W.QComboBox.InsertPolicy.NoInsert)
+            edit = self.lineEdit()
+            edit.setValidator(G.QIntValidator(0, 10 ** len(str(hi)) - 1, edit))
+            edit.setMaxLength(len(str(hi)))
+            edit.setStyleSheet('background:transparent;border:0;padding:0;margin:0;min-height:0;')
+            edit.setPlaceholderText(f'{lo}–{hi}')
+            edit.editingFinished.connect(self.commit_text)
         self.setValue(value)
         self.activated.connect(self.commit)
 
     def setValue(self, value):
-        self._value = int(value)
+        self._value = int(value) if self.isEditable() else core.closest_video_option(value, self.options)
+        options = sorted(set(self.options) | {self._value}) if self.isEditable() else self.options
         with C.QSignalBlocker(self):
             self.clear()
-            for n in sorted(set(self.options) | {self._value}):
+            for n in options:
                 self.addItem(str(n), n)
             self.setCurrentIndex(self.findData(self._value))
-        self.setToolTip(f'{self._value}  (можно ввести своё: {self.lo}–{self.hi})')
+        if self.isEditable():
+            self.setToolTip(f'{self._value}  (можно ввести своё: {self.lo}–{self.hi})')
 
     def apply(self, n):
         previous = self._value
         n = max(self.lo, min(int(n), self.hi))
-        if self.even and n % 2:
-            n = n + 1 if n + 1 <= self.hi else n - 1
         self.setValue(n)
         if n != previous:
             self.committed.emit(n)
@@ -735,7 +747,7 @@ class NumberChoice(DetailCombo):
         n = self.itemData(index)
         # Enter в поле тоже шлёт activated со старым пунктом: тогда текст в поле другой,
         # и работает commit_text
-        if n is None or self.lineEdit().text().strip() != self.itemText(index):
+        if n is None or (self.isEditable() and self.lineEdit().text().strip() != self.itemText(index)):
             return
         self.apply(n)
 
@@ -1857,8 +1869,7 @@ class Library(W.QWidget):
         threading.Thread(target=self._frame_cache.prune, name='ClipTool-frame-cache', daemon=True).start()
         self._preview_timer = C.QTimer(self)
         self._preview_timer.setSingleShot(True)
-        self._preview_timer.setInterval(30)  # debounce for held arrow keys; cached frames skip it
-        self._preview_timer.timeout.connect(self._start_pending_preview)
+        self._preview_timer.timeout.connect(self._preview_timeout)
         self._prefetch_timer = C.QTimer(self)
         self._prefetch_timer.setSingleShot(True)
         self._prefetch_timer.setInterval(400)
@@ -2007,7 +2018,6 @@ class Library(W.QWidget):
         self.player = QMediaPlayer(self)
         self.audio = QAudioOutput(self)
         self.audio.setVolume(volume / 100)
-        self.player.setAudioOutput(self.audio)
         # The video item owns the actual playback surface; the still PNG is shown
         # only when the preview page is selected, never as an overlay.
         self.player.setVideoOutput(self.video_widget)
@@ -2137,6 +2147,13 @@ class Library(W.QWidget):
             view.itemPressed.connect(lambda _, view=view: self._activate_list(view))
         self.folders.itemDoubleClicked.connect(self.reveal_folder)
         self.files.itemDoubleClicked.connect(self.reveal_file)
+        self._folder_watcher = C.QFileSystemWatcher(self)
+        self._folder_refresh_timer = C.QTimer(self)
+        self._folder_refresh_timer.setSingleShot(True)
+        self._folder_refresh_timer.setInterval(150)
+        self._folder_refresh_timer.timeout.connect(self._refresh_from_disk)
+        self._folder_watcher.directoryChanged.connect(lambda _: self._folder_refresh_timer.start())
+        self._library_dirs = set()
         W.QApplication.instance().installEventFilter(self)
         self.refresh()
         self._open_anim = fade_in_widget(self, 220)
@@ -2182,7 +2199,7 @@ class Library(W.QWidget):
 
     def _show_frame_preview(self):
         # Used for pause and scrubbing: show the player-rendered frame.
-        if self.path:
+        if self.path and self.video_widget.videoSink().videoFrame().isValid():
             self.video_stack.setCurrentWidget(self.video_viewport)
         else:
             self.video_stack.setCurrentWidget(self.preview_layer)
@@ -2196,6 +2213,8 @@ class Library(W.QWidget):
             self._last_applied_seek_position = pos
 
     def _begin_seek(self):
+        if self._priming_first_frame:
+            self._stop_preview_priming()
         self._resume_after_seek = self.player.playbackState() == self.player.PlaybackState.PlayingState
         self.player.pause()
         self._show_frame_preview()
@@ -2230,6 +2249,8 @@ class Library(W.QWidget):
 
     def _begin_trim_preview(self, ms):
         # Крутим палочку обрезки: пауза и показ кадра под ней. Шарик перемотки не двигается.
+        if self._priming_first_frame:
+            self._stop_preview_priming()
         self._resume_after_seek = self.player.playbackState() == self.player.PlaybackState.PlayingState
         self.player.pause()
         self._show_frame_preview()
@@ -2259,7 +2280,6 @@ class Library(W.QWidget):
         self._prime_timeout.stop()
         self.player.pause()
         self._priming_first_frame = False
-        self.audio.setMuted(False)
 
     def _prime_frame_timeout(self):
         if self._priming_first_frame:
@@ -2267,12 +2287,19 @@ class Library(W.QWidget):
             self.owner.bus.event.emit('status', 'Не удалось получить первый кадр видео. Попробуйте воспроизвести клип.')
 
     def _receive_preview_frame(self, frame):
-        if not self._priming_first_frame or self._closed or self.path is None or not frame.isValid():
+        if self._closed or self.path is None or not frame.isValid():
+            return
+        if not self._priming_first_frame:
+            if self._last_applied_seek_position >= 0:
+                self._show_frame_preview()
             return
         image = frame.toImage()
         if not image.isNull():
             self._stop_preview_priming()
             self._set_preview_image(image)
+            if self._preview_pending is not None:
+                self._preview_timer.stop()
+                self._start_pending_preview(image)
 
     def _update_crop_rect(self):
         showing_preview = self.video_stack.currentWidget() is self.preview_layer
@@ -2322,15 +2349,39 @@ class Library(W.QWidget):
             self.split.setSizes(self._saved_split_sizes)
         C.QTimer.singleShot(0, self._update_crop_rect)
 
-    def refresh(self, *_, folder=None):
+    def _refresh_from_disk(self):
+        if not self._closed:
+            self.refresh(folder=self._open_folder, preserve_selection=True)
+
+    def _watch_library_dirs(self):
+        directories = self._library_dirs.copy()
+        if self._open_folder is not None and self._open_folder.is_dir():
+            directories.add(str(self._open_folder))
+        watching = set(self._folder_watcher.directories())
+        if watching - directories:
+            self._folder_watcher.removePaths(sorted(watching - directories))
+        if directories - watching:
+            self._folder_watcher.addPaths(sorted(directories - watching))
+
+    def refresh(self, *_, folder=None, preserve_selection=False):
         recordings = rec.recordings_dir(self.owner.cfg).resolve()
-        base = recordings if self.mode.currentIndex() else Path(self.owner.cfg['save_dir']).resolve()
-        self._open_folder = None
-        self.select(None)
+        showing_recordings = bool(self.mode.currentIndex())
+        base = recordings if showing_recordings else Path(self.owner.cfg['save_dir']).resolve()
+        selected = {self._item_path(item) for item in self.folders.selectedItems()} if preserve_selection else set()
+        watched = set()
+        # If the configured folder does not yet exist, notice when it is created.
+        parent = base
+        while not parent.is_dir() and parent != parent.parent:
+            parent = parent.parent
+        if parent.is_dir():
+            watched.add(str(parent))
+        if not preserve_selection:
+            self.select(None)
         with C.QSignalBlocker(self.folders):
             self.folders.clear()
             preferred = None
             for directory, subdirs, _ in os.walk(base):
+                watched.add(directory)
                 parent = Path(directory)
                 descendants = []
                 for name in sorted(subdirs, key=str.casefold):
@@ -2338,7 +2389,12 @@ class Library(W.QWidget):
                     try:
                         attributes = getattr(path.lstat(), 'st_file_attributes', 0)
                         link = path.is_symlink() or bool(attributes & FILE_ATTRIBUTE_REPARSE_POINT)
-                        if not self.mode.currentIndex() and (path.resolve() if link else path) == recordings:
+                        if not showing_recordings and (path.resolve() if link else path) == recordings:
+                            continue
+                        # Legacy replay exports stage a single clip here before publishing it.
+                        if (not showing_recordings and not link
+                                and re.fullmatch(r'cliptool_[a-z0-9_]{8}', name)
+                                and all(entry.name == 'clip.mp4' for entry in path.iterdir())):
                             continue
                     except (OSError, RuntimeError):
                         continue
@@ -2362,21 +2418,44 @@ class Library(W.QWidget):
                 self.folders.addItem(item)
                 if base == folder:
                     preferred = item
-            self.folders.setCurrentItem(preferred or self.folders.item(0))
-        self.load_files(self.folders.currentItem())
+            if preferred is not None and preserve_selection:
+                self.folders.setCurrentItem(preferred, C.QItemSelectionModel.SelectionFlag.NoUpdate)
+                for i in range(self.folders.count()):
+                    item = self.folders.item(i)
+                    item.setSelected(self._item_path(item) in selected)
+            else:
+                self.folders.setCurrentItem(preferred or self.folders.item(0))
+        self._library_dirs = watched
+        self.load_files(self.folders.currentItem(), preserve_selection=preserve_selection)
 
-    def load_files(self, item, *_):
-        self._open_folder = self._item_path(item)
+    def load_files(self, item, *_, preserve_selection=False):
+        folder = self._item_path(item)
+        preserve_selection = preserve_selection and folder == self._open_folder
+        selected = {self._item_path(clip) for clip in self.files.selectedItems()} if preserve_selection else set()
+        current = self._item_path(self.files.currentItem()) if preserve_selection else None
+        self._open_folder = folder
+        changed = recent_mp4_files(folder) if folder is not None else []
         with C.QSignalBlocker(self.files):
             self.files.clear()
-            if self._open_folder:
-                for _, path in recent_mp4_files(self._open_folder):
-                    clip = W.QListWidgetItem(path.stem)
-                    clip.setData(C.Qt.ItemDataRole.UserRole, str(path))
-                    self.files.addItem(clip)
-            self.files.setCurrentRow(0)
-        self.select(self.files.currentItem())
-        self._update_actions()
+            preferred = None
+            for _, path in changed:
+                clip = W.QListWidgetItem(path.stem)
+                clip.setData(C.Qt.ItemDataRole.UserRole, str(path))
+                self.files.addItem(clip)
+                if path == current:
+                    preferred = clip
+                if path in selected:
+                    clip.setSelected(True)
+            if preferred is not None:
+                self.files.setCurrentItem(preferred, C.QItemSelectionModel.SelectionFlag.NoUpdate)
+            elif not self.files.selectedItems():
+                self.files.setCurrentRow(0)
+        if preserve_selection:
+            self._sync_clip()
+        else:
+            self.select(self.files.currentItem())
+            self._update_actions()
+        self._watch_library_dirs()
 
     @staticmethod
     def _item_path(item):
@@ -2524,8 +2603,8 @@ class Library(W.QWidget):
             show_warning(self, 'ClipTool', f'Не удалось открыть проводник: {e}')
 
     def select(self, item, *_):
-        # Selecting a file must never start playback. Get a single still frame
-        # independently with FFmpeg, while keeping QMediaPlayer paused for scrubbing.
+        # Selection displays a single still frame. A cold selection lets the
+        # already loaded player deliver one muted frame before using FFmpeg.
         self._selection_token += 1
         self._preview_pending = None
         self._preview_timer.stop()
@@ -2544,7 +2623,7 @@ class Library(W.QWidget):
         self.duration(0)
         self.preview_layer.set_image(G.QImage())
         self.video_stack.setCurrentWidget(self.preview_layer)
-        self.audio.setMuted(False)
+        self.player.setAudioOutput(None)
         self.player.stop()
         self.player.setSource(C.QUrl())
         self.crop_overlay.native_size = C.QSizeF(0, 0)
@@ -2573,9 +2652,23 @@ class Library(W.QWidget):
         if self._frame_cache.has(selected_path):
             self._start_pending_preview()
         else:
-            self._preview_timer.start()
+            self._preview_timer.start(30)  # debounce for held arrow keys
 
-    def _start_pending_preview(self):
+    def _preview_timeout(self):
+        if self._preview_pending is None or self._closed:
+            return
+        if self._priming_first_frame:
+            self._stop_preview_priming()
+        elif (self._preview_timer.interval() == 30 and not self._has_started_playback
+              and self._last_applied_seek_position < 0
+              and self.player.mediaStatus() != self.player.MediaStatus.InvalidMedia):
+            self._preview_timer.start(180)
+            self._priming_first_frame = True
+            self.player.play()
+            return
+        self._start_pending_preview()
+
+    def _start_pending_preview(self, first_frame=None):
         # No waiting for the previous job: it was already cancelled in select(),
         # and its late result is dropped by the token check.
         if self._closed or self._preview_pending is None:
@@ -2594,11 +2687,16 @@ class Library(W.QWidget):
         def decode_first_frame():
             image, error = None, ''
             try:
-                image = cache.load(selected_path)
-                if image is None:
-                    image, error = grab_first_frame(ffmpeg, selected_path, process, flags)
-                    if image is not None and not process.cancelled:
+                if first_frame is not None:
+                    image = first_frame
+                    if not process.cancelled:
                         cache.store(selected_path, image)
+                else:
+                    image = cache.load(selected_path)
+                    if image is None:
+                        image, error = grab_first_frame(ffmpeg, selected_path, process, flags)
+                        if image is not None and not process.cancelled:
+                            cache.store(selected_path, image)
             except Exception as exc:
                 image, error = None, str(exc)
             result_signal.emit(token, image, error)
@@ -2623,12 +2721,12 @@ class Library(W.QWidget):
                     and self.player.mediaStatus() != self.player.MediaStatus.InvalidMedia):
                 # If external decoding failed, let the existing player decode
                 # just one muted frame without starting normal playback.
-                self.audio.setMuted(True)
                 self._priming_first_frame = True
                 self._prime_timeout.start()
                 self.player.play()
             return
-        self._set_preview_image(image)
+        if not self._preview_has_frame:
+            self._set_preview_image(image)
         self._prefetch_timer.start()
 
     def _stop_prefetch(self):
@@ -2682,7 +2780,7 @@ class Library(W.QWidget):
         self.crop_overlay.set_native_size(image.width(), image.height())
         self.crop_overlay.set_active(True)
         self._update_crop_rect()
-        if not self._has_started_playback:
+        if not self._has_started_playback and self._last_applied_seek_position < 0:
             self.video_stack.setCurrentWidget(self.preview_layer)
 
     def _media_status(self, status):
@@ -2696,7 +2794,7 @@ class Library(W.QWidget):
         # Deliberately do not call play() here. Loading a selected item is preview-only.
 
     def _position_changed(self, pos):
-        if self.path is None or self.seek.isSliderDown():
+        if self.path is None or self._priming_first_frame or self.seek.isSliderDown():
             return
         with C.QSignalBlocker(self.seek):
             self.seek.setValue(pos)
@@ -2742,7 +2840,7 @@ class Library(W.QWidget):
             self._show_frame_preview()
             return
 
-        self.audio.setMuted(False)
+        self.player.setAudioOutput(self.audio)
         duration = max(0, self.player.duration())
         pos = self.seek.value()
         # Replay from the selected trim start, not the original file start.
@@ -2983,6 +3081,10 @@ class Library(W.QWidget):
 
     def closeEvent(self, e):
         self._closed = True
+        self._folder_refresh_timer.stop()
+        watching = self._folder_watcher.directories()
+        if watching:
+            self._folder_watcher.removePaths(watching)
         self._seek_timer.stop()
         self._prime_timeout.stop()
         self._preview_timer.stop()
@@ -2992,7 +3094,7 @@ class Library(W.QWidget):
             self._preview_process.cancel()
         self._selection_token += 1
         self._priming_first_frame = False
-        self.audio.setMuted(False)
+        self.player.setAudioOutput(None)
         self.exit_large_editor()
         self.owner.library_state = (
             self.saveGeometry(), self.mode.currentIndex(), round(self.audio.volume() * 100))
@@ -3661,8 +3763,12 @@ class ClipToast(W.QWidget):
             self.setWindowOpacity(0.0)
             self.show(); self.raise_()
             self.repaint()
-            C.QTimer.singleShot(40, lambda: self.setWindowOpacity(1.0))
-        self.timer.start(ms)
+            if ms is None:
+                self.setWindowOpacity(1.0)
+            else:
+                C.QTimer.singleShot(40, lambda: self.setWindowOpacity(1.0))
+        if ms is not None:
+            self.timer.start(ms)
 
 
 class RoundedPopup(W.QWidget):
@@ -3830,6 +3936,10 @@ class Main(W.QWidget):
         self.hotkey_timer.timeout.connect(self.poll_capture)
         self.fields = {}
         self.record_buttons = {}
+        self.quick_record_settings = ()
+        self.quick_capture_refresh = {}
+        self.quick_record_box = None
+        self.panel = None
         self.pending = False
         self.library = None
         self.library_state = (None, 0, 70)
@@ -3963,7 +4073,6 @@ class Main(W.QWidget):
         self.tray = W.QSystemTrayIcon(self._tray_icons['off'], self)
         self.tray.activated.connect(self.tray_action)
         self.tray.show()
-        self.panel = None
 
         self.engine.start(video=cfg.get('replay_enabled', True), audio=cfg.get('replay_enabled', True))
         failed = self.register()
@@ -4025,7 +4134,7 @@ class Main(W.QWidget):
         return f
 
     def choice(self, form, label, key, items):
-        c = DetailCombo()
+        c = DetailCombo(tooltips=key not in ('save_notify', 'popup_monitor'))
         c.setFixedHeight(SETTINGS_CONTROL_HEIGHT)
         c.setMinimumWidth(0)
         c.setSizePolicy(W.QSizePolicy.Policy.Expanding, W.QSizePolicy.Policy.Fixed)
@@ -4041,8 +4150,12 @@ class Main(W.QWidget):
         return c
 
     def number(self, form, label, key, lo, hi, step=1):
-        if key.removeprefix('rec_') in VIDEO_OPTIONS:
-            c = NumberChoice(key, self.cfg.get(key, lo), lo, hi)
+        if key.removeprefix('rec_') in core.VIDEO_OPTIONS:
+            options = None
+            if key in ('height', 'rec_height'):
+                mode = self.cfg.get(key.replace('height', 'monitor_mode')) or self.cfg['monitor_mode']
+                options = core.capture_height_options(mode)
+            c = NumberChoice(key, self.cfg.get(key, lo), lo, hi, options=options)
             c.setMinimumWidth(0)
             c.setSizePolicy(W.QSizePolicy.Policy.Expanding, W.QSizePolicy.Policy.Fixed)
             c.committed.connect(lambda x: self.change({key: x}))
@@ -4141,6 +4254,9 @@ class Main(W.QWidget):
         if record and single_monitor:
             capture.parentWidget().hide()  # на «Записи» в блоке больше ничего нет - прячем целиком
         if record:
+            self.record_setting_boxes = (form.parentWidget(), capture.parentWidget())
+            for box in self.record_setting_boxes:
+                box.setObjectName('recordSettingsBox')
             row = W.QHBoxLayout()
             row.setContentsMargins(0, 4, 0, 0)
             row.setSpacing(10)
@@ -4481,6 +4597,25 @@ class Main(W.QWidget):
         core.write_config(self.cfg)
 
     def change(self, values):
+        if self.recorder.state != rec.IDLE:
+            locked = ('rec_height', 'rec_fps', 'rec_bitrate_kbps', 'rec_monitor_mode')
+            values = {key: value for key, value in values.items() if key not in locked}
+        capture_changes = {'height', 'monitor_mode', 'rec_height', 'rec_monitor_mode'}
+        refresh_capture = bool(capture_changes.intersection(values))
+        if refresh_capture:
+            values = dict(values)
+            updated = {**self.cfg, **values}
+            for prefix in ('', 'rec_'):
+                if prefix and self.recorder.state != rec.IDLE:
+                    continue
+                key = prefix + 'height'
+                mode = updated.get(prefix + 'monitor_mode') or updated['monitor_mode']
+                options = core.capture_height_options(mode)
+                self.fields[key].options = options
+                values[key] = core.closest_video_option(updated[key], options)
+            inherited = updated.get('rec_monitor_mode') or updated['monitor_mode']
+            if self.recorder.state == rec.IDLE:
+                self.fields['rec_monitor_mode'].setValue(inherited)
         if 'save_dir' in values:
             pending = not values['save_dir']
             values = {**values, 'save_dir_pending': pending}
@@ -4488,6 +4623,8 @@ class Main(W.QWidget):
                 values['save_dir'] = core.DEFAULTS['save_dir']
         values = {k: v for k, v in values.items() if self.cfg.get(k) != v}
         if not values:
+            if refresh_capture:
+                self._refresh_capture_choices()
             return
         if any(k in values and isinstance(values[k], int) and values[k] % 2 for k in ('height', 'rec_height')):
             return self.status.setText('Разрешение должно быть чётным')
@@ -4515,7 +4652,7 @@ class Main(W.QWidget):
                 if isinstance(w, (W.QSpinBox, NumberChoice)):
                     w.setValue(int(x))
                 elif isinstance(w, MonitorPicker):
-                    w.setValue(x)
+                    w.setValue(x or self.cfg['monitor_mode'])
                 elif isinstance(w, W.QComboBox):
                     idx = w.findData(x)
                     if idx >= 0:
@@ -4527,6 +4664,11 @@ class Main(W.QWidget):
                 elif isinstance(w, W.QSlider):
                     w.setValue(int(x))
                 del guard
+        if refresh_capture:
+            self._refresh_capture_choices()
+        elif set(values).intersection({'fps', 'bitrate_kbps', 'rec_fps', 'rec_bitrate_kbps'}):
+            for refresh in self.quick_capture_refresh.values():
+                refresh()
         if 'save_dir_pending' in values:
             field = self.fields['save_dir']
             with C.QSignalBlocker(field):
@@ -4540,6 +4682,12 @@ class Main(W.QWidget):
             restart_keys.add('replay_enabled')
         if restart_keys:
             self._schedule_engine_restart(restart_keys)
+
+    def _refresh_capture_choices(self):
+        for key in ('height', 'rec_height'):
+            self.fields[key].setValue(self.cfg[key])
+        for refresh in self.quick_capture_refresh.values():
+            refresh()
 
     def _schedule_engine_restart(self, keys):
         """Сохраняет настройки сразу, а тяжёлый перезапуск FFmpeg/аудио делает отдельно."""
@@ -4724,6 +4872,8 @@ class Main(W.QWidget):
             self.bus.event.emit('sound_error', str(exc))
 
     def save(self):
+        if self._clip_busy:
+            return
         pressed_at = time.time()
         if self._restart_running or self._restart_timer.isActive():
             self.bus.event.emit('clip_result', ('Подождите, настройки применяются', False, True))
@@ -4739,18 +4889,17 @@ class Main(W.QWidget):
             self.bus.event.emit('clip_result', ('Захват не запущен', False, True))
             return
         if not recorder.save_lock.acquire(blocking=False):
+            self.clip_toast.display('Предыдущий клип ещё сохраняется', ms=2500)
             return
         cfg = dict(self.cfg)
         popup = cfg.get('save_notify', 'both') in ('popup', 'both')
         sound = cfg.get('save_notify', 'both') in ('sound', 'both')
         try:
+            self.bus.event.emit('clip_started', popup)
             end_at = core.clip_end_at(cfg, pressed_at)
             game = core.foreground_game(cfg)
-            self.bus.event.emit('clip_started', None)
 
             def notify_export():
-                if popup:
-                    self.bus.event.emit('toast', 'Сохраняю клип…')
                 if sound:
                     self.play_save_sound(cfg, True)
 
@@ -4778,15 +4927,43 @@ class Main(W.QWidget):
             style.polish(button)
             button.update()
 
-    def update_record_buttons(self):
-        buttons = getattr(self, 'record_buttons', {})
-        if not buttons:
+    @staticmethod
+    def _set_record_control_enabled(widget, enabled):
+        if widget.isEnabled() == enabled:
             return
+        if not enabled:
+            if isinstance(widget, MonitorPicker):
+                widget.menu.hide()
+            else:
+                widget.hidePopup()
+        widget.setEnabled(enabled)
+
+    @staticmethod
+    def _set_record_group_locked(box, locked):
+        value = 'true' if locked else 'false'
+        if box.property('locked') == value:
+            return
+        box.setProperty('locked', value)
+        for widget in [box] + box.findChildren(W.QWidget):
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
+            widget.update()
+
+    def update_record_buttons(self):
         state = self.recorder.state
         finalizing = bool(self.recorder.finalizing)
         active = state in (rec.RECORDING, rec.PAUSED)
         idle = state == rec.IDLE and not finalizing
+        for key in ('rec_height', 'rec_fps', 'rec_bitrate_kbps', 'rec_monitor_mode'):
+            self._set_record_control_enabled(self.fields[key], not active)
+        for control in self.quick_record_settings:
+            self._set_record_control_enabled(control, not active)
+        for box in self.record_setting_boxes:
+            self._set_record_group_locked(box, active)
+        if self.quick_record_box is not None:
+            self._set_record_group_locked(self.quick_record_box, active)
 
+        buttons = self.record_buttons
         start = buttons.get('start')
         pause = buttons.get('pause')
         stop = buttons.get('stop')
@@ -4954,6 +5131,7 @@ class Main(W.QWidget):
             self.refresh_tray()
             self.update_record_buttons()
             if state == rec.IDLE and self.recorder.state == rec.IDLE:
+                self.change({'rec_height': self.cfg['rec_height']})
                 if self.pending and not self.recorder.finalizing:
                     self.pending = False
                     if self._pending_restart_keys:
@@ -4966,6 +5144,8 @@ class Main(W.QWidget):
         elif k == 'clip_started':
             self._clip_busy = True
             self._clip_flash_until = 0.0
+            if v:
+                self.clip_toast.display('Сохраняю клип…', ms=None)
             self.refresh_tray()
         elif k == 'clip_result':
             text, ok, popup, *outputs = v
@@ -4982,8 +5162,6 @@ class Main(W.QWidget):
             if self.pending and self._pending_restart_keys and self.recorder.state == rec.IDLE and not self.recorder.finalizing:
                 self.pending = False
                 self._schedule_engine_restart(self._pending_restart_keys)
-        elif k == 'toast':
-            self.clip_toast.display(v, ms=30000)
         elif k == 'sound_error':
             print('[sound error]', v, flush=True)
             self.status.setText('Сигнал: ' + str(v))
@@ -5136,25 +5314,28 @@ class Main(W.QWidget):
     def _quick_profile_block(self, layout, prefix, is_record):
         presets = REC_PRESETS if is_record else PRESETS
         box = W.QGroupBox()
-        box.setStyleSheet('QGroupBox {margin-top:0;padding:0;background:transparent;border:0;}')
+        box.setStyleSheet(
+            'QGroupBox {margin-top:0;padding:0;border-width:1px;border-style:solid;}'
+            'QGroupBox[locked="false"] {background:transparent;border-color:transparent;}')
+        box.setProperty('locked', 'false')
         form = AlignedFormLayout(box, label_width=92)
         form.setContentsMargins(9, 8, 9, 8)
         form.setHorizontalSpacing(8)
         form.setVerticalSpacing(4)
 
-        mon = MonitorPicker(self.cfg.get(prefix + 'monitor_mode', '0'), height=QUICK_CONTROL_HEIGHT)
+        mon = MonitorPicker(self.cfg.get(prefix + 'monitor_mode') or self.cfg.get('monitor_mode', '0'),
+                            height=QUICK_CONTROL_HEIGHT)
         mon.selectionChanged.connect(lambda value, k=prefix + 'monitor_mode': self.change({k: value}))
         self._add_form_row(form, 'Мониторы', mon, 92)
         if len(core.get_monitors()) <= 1:
             form.hide_row_of(mon)
 
-        profile = DetailCombo()
-        profile.addItem('Свои настройки')
-        profile.addItems(list(presets))
+        profile = DetailCombo(tooltips=False)
         profile.setFixedHeight(QUICK_CONTROL_HEIGHT)
         self._add_form_row(form, 'Качество', profile, 92)
 
-        h = NumberChoice(prefix + 'height', self.cfg.get(prefix + 'height', 720), 240, 2160)
+        h = NumberChoice(prefix + 'height', self.cfg[prefix + 'height'], 240, 2160,
+                         options=self.fields[prefix + 'height'].options)
         fps = NumberChoice(prefix + 'fps', self.cfg.get(prefix + 'fps', 30), 1, 500)
         br = NumberChoice(prefix + 'bitrate_kbps', self.cfg.get(prefix + 'bitrate_kbps', 8000), 500, 80000 if is_record else 50000)
         for w, key in [(h, prefix + 'height'), (fps, prefix + 'fps'), (br, prefix + 'bitrate_kbps')]:
@@ -5165,19 +5346,31 @@ class Main(W.QWidget):
         self._add_form_row(form, 'Битрейт', br, 92)
 
         def on_profile(name):
-            if name in presets:
+            if name in presets and presets[name][0] in h.options:
                 h0, f0, b0 = presets[name]
-                h.setValue(h0); fps.setValue(f0); br.setValue(b0)
                 self.change({prefix + 'height': h0, prefix + 'fps': f0, prefix + 'bitrate_kbps': b0})
 
-        profile.currentTextChanged.connect(on_profile)
-        def refresh_profile(_=None):
-            current = tuple(self.cfg.get(prefix + k) for k in ('height', 'fps', 'bitrate_kbps'))
-            name = next((name for name, vals in presets.items() if tuple(vals) == current), 'Свои настройки')
+        def refresh_profile():
+            mode = self.cfg.get(prefix + 'monitor_mode') or self.cfg['monitor_mode']
+            if is_record and self.recorder.capture_monitor_mode is not None:
+                mode = self.recorder.capture_monitor_mode
+            mon.setValue(mode)
+            h.options = self.fields[prefix + 'height'].options
+            current = tuple(self.cfg[prefix + key] for key in ('height', 'fps', 'bitrate_kbps'))
+            for field, value in zip((h, fps, br), current):
+                if field._value != value or field is h:
+                    field.setValue(value)
+            supported = {title: values for title, values in presets.items() if values[0] in h.options}
+            name = next((title for title, values in supported.items() if values == current), 'Свои настройки')
             with C.QSignalBlocker(profile):
+                profile.clear()
+                profile.addItem('Свои настройки')
+                profile.addItems(list(supported))
                 profile.setCurrentText(name)
-        for w in (h, fps, br):
-            w.committed.connect(refresh_profile)
+
+        profile.currentTextChanged.connect(on_profile)
+        self.quick_capture_refresh[prefix] = refresh_profile
+        refresh_profile()
 
         last_row_height = QUICK_CONTROL_HEIGHT
         if not is_record:
@@ -5186,6 +5379,9 @@ class Main(W.QWidget):
             dur.committed.connect(lambda n: self.change({'clip_seconds': n}))
             self._add_form_row(form, 'Длина, сек', dur, 92)
         else:
+            self.quick_record_settings = (mon, profile, h, fps, br)
+            self.quick_record_box = box
+            box.setObjectName('recordSettingsBox')
             actions = W.QWidget()
             actions.setFixedHeight(last_row_height)
             row = W.QHBoxLayout(actions)
@@ -5207,15 +5403,6 @@ class Main(W.QWidget):
                 row.addWidget(b, 1, C.Qt.AlignmentFlag.AlignVCenter)
             form.addRow(actions)
 
-        current = (self.cfg.get(prefix + 'height'), self.cfg.get(prefix + 'fps'), self.cfg.get(prefix + 'bitrate_kbps'))
-        name = 'Свои настройки'
-        for title, vals in presets.items():
-            if tuple(vals) == current:
-                name = title
-                break
-        idx = profile.findText(name)
-        if idx >= 0:
-            profile.setCurrentIndex(idx)
         layout.addWidget(box)
 
     def quick_panel(self):
@@ -5307,6 +5494,7 @@ class Main(W.QWidget):
             if fn == self.quit:
                 b.setStyleSheet('color:#f18a98')
 
+        self.update_record_buttons()
         p.resize(368, p.sizeHint().height())
         pos = G.QCursor.pos()
         area = G.QGuiApplication.screenAt(pos).availableGeometry()

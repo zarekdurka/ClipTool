@@ -1,8 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
+from pathlib import Path
 from PyInstaller.utils.hooks import collect_all
 
 datas = [('ffmpeg-multi-gpu', 'ffmpeg-multi-gpu'), ('applepay.mp3', '.'), ('fonts', 'fonts')]
-binaries = [('C:/Users/Erick/OneDrive/Desktop/ClipTool/ffmpeg/ffmpeg.exe', '.')]
+binaries = [(str(Path(SPECPATH) / 'ffmpeg' / 'ffmpeg.exe'), '.')]
 hiddenimports = ['PySide6.QtMultimedia', 'PySide6.QtMultimediaWidgets']
 tmp_ret = collect_all('pyaudiowpatch')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]

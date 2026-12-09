@@ -56,11 +56,13 @@ class FullRecorder:
         self.finalizing = 0          # сколько записей сейчас досохраняется в фоне
         self.encoders = core.usable_encoders(ffmpeg)
         self.enc_i = core.capture_encoder_index(self.encoders, cfg.get("video_encoder"))
+        self._encoder_geometry = None
         self._reset_session()
 
     # ---------- состояние ----------
     def _reset_session(self):
         self.session = None
+        self.capture_monitor_mode = None
         self.parts = []              # [(путь, момент окончания)]
         self.spools = {}
         self.proc = None
@@ -93,6 +95,13 @@ class FullRecorder:
             if self.state != IDLE:
                 return False
             self._reset_session()
+            settings = capture_settings(self.cfg)
+            self.capture_monitor_mode = settings["monitor_mode"]
+            geometry = settings["height"], self.capture_monitor_mode
+            if (self._encoder_geometry is not None and geometry != self._encoder_geometry
+                    and self.encoders[self.enc_i][0] == "libx264"):
+                self.enc_i = 0
+            self._encoder_geometry = geometry
             self.game = game
             self.began = datetime.now()
             self.session = REC_TMP / self.began.strftime("%Y%m%d-%H%M%S")
@@ -165,6 +174,8 @@ class FullRecorder:
     def _cmd(self, path):
         name, args = self.encoders[self.enc_i]
         settings = capture_settings(self.cfg)
+        if self.capture_monitor_mode is not None:
+            settings["monitor_mode"] = self.capture_monitor_mode
         output = ["-f", "mpegts", str(path)]
         cmd, self.gpu_path = core.build_gpu_capture_cmd(self.ffmpeg, settings, name, args, output)
         return cmd or core.build_capture_cmd(self.ffmpeg, settings, name, args, output)

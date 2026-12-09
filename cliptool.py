@@ -69,6 +69,13 @@ CAPTURE_FFMPEG_DIR = "ffmpeg-gpu"
 MULTI_GPU_FFMPEG_DIR = "ffmpeg-multi-gpu"
 CAPTURE_FILTER_ROW = re.compile(r"^\s*[TSC.]{2,3}\s+(\w+)\s+[AVN|]+->[AVN|]+(?:\s|$)", re.M)
 
+VIDEO_OPTIONS = {
+    'height': [240, 360, 480, 720, 1080, 1440, 2160],
+    'fps': [10, 15, 24, 25, 30, 48, 50, 60, 90, 120, 144, 165, 180, 240, 300, 360, 500],
+    'bitrate_kbps': [500, 1000, 2000, 3000, 5000, 6000, 8000, 10000, 12000, 15000, 16000, 20000, 25000, 30000, 40000, 50000, 60000, 80000],
+    'clip_seconds': [5, 10, 15, 20, 30, 45, 60, 90, 120, 150, 180, 240, 300, 420, 600, 900, 1200, 1800],
+}
+
 DEFAULTS = {
     "clip_seconds": 30,
     "clip_post_roll_ms": 0,
@@ -304,7 +311,7 @@ def parse_monitor_selection(value):
     if value in ("Первый", "Второй"):
         value = "0" if value == "Первый" else "1"
     if value == "both":
-        return [0, 1]
+        value = "0,1"
     result = []
     for part in value.split(","):
         part = part.strip()
@@ -313,6 +320,17 @@ def parse_monitor_selection(value):
     available = {idx for _name, idx in get_monitors()}
     result = [idx for idx in result if idx in available]
     return result or [0]
+
+
+def capture_height_options(monitor_mode):
+    selected = parse_monitor_selection(monitor_mode)
+    rects = monitor_rects()
+    options = tuple(VIDEO_OPTIONS["height"])
+    if any(idx not in rects for idx in selected):
+        return options
+    # The multi-monitor layout scales from the tallest selected desktop.
+    height = max(rects[idx][3] for idx in selected)
+    return tuple(value for value in options if value <= height) or options[:1]
 
 
 def monitor_selection_label(value):
@@ -397,9 +415,9 @@ def find_ffmpeg():
         bundled = Path(getattr(sys, "_MEIPASS", BASE)) / "ffmpeg.exe"
         if bundled.is_file():
             return str(bundled)
-    local = BASE / "ffmpeg.exe"
-    if local.is_file():
-        return str(local)
+    for local in (BASE / "ffmpeg" / "ffmpeg.exe", BASE / "ffmpeg.exe"):
+        if local.is_file():
+            return str(local)
     return shutil.which("ffmpeg.exe") or shutil.which("ffmpeg")
 
 
@@ -487,6 +505,10 @@ def _read_config(path):
     return data
 
 
+def closest_video_option(value, options):
+    return min(options, key=lambda option: abs(option - value))
+
+
 def load_config():
     cfg = dict(DEFAULTS)
     bak = CONFIG_PATH.with_name(CONFIG_PATH.name + ".bak")  # последняя копия, которая читалась
@@ -522,6 +544,20 @@ def load_config():
                 cfg["monitor_mode"] = "both"
         except (TypeError, ValueError):
             cfg["monitor_mode"] = "0"
+    for prefix in ("", "rec_"):
+        for name in ("height", "fps", "bitrate_kbps"):
+            key = prefix + name
+            options = VIDEO_OPTIONS[name]
+            if name == "height":
+                mode = cfg.get(prefix + "monitor_mode") or cfg["monitor_mode"]
+                options = capture_height_options(mode)
+            if key == "bitrate_kbps":
+                options = [n for n in options if n <= 50000]
+            try:
+                value = int(cfg[key])
+            except (TypeError, ValueError, OverflowError):
+                value = DEFAULTS[key]
+            cfg[key] = closest_video_option(value, options)
     if not str(cfg.get("save_dir") or "").strip():
         cfg["save_dir"] = DEFAULTS["save_dir"]
     if from_main:  # файл прочитался нормально - запоминаем его как последнюю хорошую копию
@@ -606,37 +642,63 @@ def _multi_layout(selected, rects, height):
     return sizes, positions
 
 
-def _multi_capture_inputs(selected, rects, fps, height, draw_mouse, *, low_memory=False):
+def _multi_encoder(enc_name, sizes, positions):
+    """Use NVENC HEVC for canvases that exceed the NVENC H.264 dimension limit."""
+    if enc_name == "h264_nvenc" and positions is not None:
+        width = max(x + w for (x, _), (w, _) in zip(positions, sizes))
+        height = max(y + h for (_, y), (_, h) in zip(positions, sizes))
+        if max(width, height) > 4096:
+            return "hevc_nvenc"
+    return enc_name
+
+
+def _multi_capture_inputs(selected, rects, fps, height, draw_mouse, *, wgc_monitors=None, dup_frames=False,
+                          shared_device=False, tile_format="yuv420p"):
     sizes, positions = _multi_layout(selected, rects, height)
-    inputs = []
     filters = []
     layout_parts = []
+    compact_graph = shared_device and height <= 720
     for n, idx in enumerate(selected):
-        grab = (f"ddagrab=output_idx={idx}:framerate={fps}:draw_mouse={draw_mouse},"
-                "hwdownload,format=bgra")
         sw, sh = sizes[n]
-        scale = f"scale={sw}:{sh}" if sw > 0 else f"scale=-2:{height}"
-        if low_memory:
-            # Convert inside the input graph, before FFmpeg queues the raw frames.
-            # A queued YUV420 frame is 1.5 bytes/pixel versus 4 for BGRA.
-            grab += f",{scale},format=yuv420p"
+        if wgc_monitors is not None:
+            grab = _wgc_grab(wgc_monitors[n], draw_mouse, fps, sw, sh)
+            if dup_frames:
+                grab += ":dup_frames=1"
+            convert = "hwdownload,format=bgra"
+            if tile_format == "nv12":
+                # The preferred path disables automatic pixel-format conversions.
+                convert += ",scale=iw:ih"
+            convert += f",format={tile_format}"
+            if not compact_graph:
+                convert += f",fps={fps}"
         else:
-            filters.append(f"[{n}:v]{scale},format=yuv420p[v{n}]")
-        inputs.extend(["-thread_queue_size", "4", "-f", "lavfi", "-i", grab])
+            grab = f"ddagrab=output_idx={idx}:framerate={fps}:draw_mouse={draw_mouse}"
+            scale = f"scale={sw}:{sh}" if sw > 0 else f"scale=-2:{height}"
+            convert = f"hwdownload,format=bgra,{scale},format=yuv420p"
+        filters.append(f"{grab},{convert}[v{n}]")
         if positions is not None:
             layout_parts.append(f"{positions[n][0]}_{positions[n][1]}")
         elif n == 0:
             layout_parts.append("0_0")
         else:
             layout_parts.append("+".join(f"w{i}" for i in range(n)) + "_0")
-    labels = "".join(f"[{i}:v]" if low_memory else f"[v{i}]" for i in range(len(selected)))
-    layout = "|".join(layout_parts)
-    fill = "" if positions is not None and _is_contiguous_strip(sizes, positions) else ":fill=black"
-    filters.append(f"{labels}xstack=inputs={len(selected)}:layout={layout}{fill}[vout]")
-    if low_memory:
-        inputs.extend(["-filter_complex_threads", "2"])
-    inputs.extend(["-filter_complex", ";".join(filters), "-map", "[vout]"])
-    return inputs
+    order = range(len(selected))
+    contiguous = positions is not None and _is_contiguous_strip(sizes, positions)
+    if tile_format == "nv12" and contiguous:
+        horizontal = all(y == positions[0][1] for _, y in positions)
+        axis = 0 if horizontal else 1
+        order = sorted(order, key=lambda i: positions[i][axis])
+        stack = f"{'hstack' if horizontal else 'vstack'}=inputs={len(selected)}"
+    else:
+        layout = "|".join(layout_parts)
+        fill = "" if contiguous else ":fill=black"
+        stack = f"xstack=inputs={len(selected)}:layout={layout}{fill}"
+    labels = "".join(f"[v{i}]" for i in order)
+    cadence = f",fps={fps}" if compact_graph else ""
+    filters.append(f"{labels}{stack}{cadence}[vout]")
+    # Only the scaled tiles reach the compositor. There are no demuxer queues for raw frames.
+    return ["-filter_complex_threads", "1" if compact_graph else "2",
+            "-filter_complex", ";".join(filters), "-map", "[vout]"]
 
 
 def _is_contiguous_strip(sizes, positions):
@@ -665,7 +727,9 @@ def build_capture_cmd(ffmpeg, c, enc_name, enc_args, output_args):
     fps, height = int(c["fps"]), int(c["height"])
 
     if len(selected) > 1:
-        inputs = _multi_capture_inputs(selected, monitor_rects(), fps, height, draw_mouse)
+        rects = monitor_rects()
+        enc_name = _multi_encoder(enc_name, *_multi_layout(selected, rects, height))
+        inputs = _multi_capture_inputs(selected, rects, fps, height, draw_mouse)
     else:
         output_idx = selected[0]
         grab = f"ddagrab=output_idx={output_idx}:framerate={fps}:draw_mouse={draw_mouse}"
@@ -764,6 +828,12 @@ def _monitor_handle(rect):
     return None
 
 
+def _wgc_grab(monitor, draw, fps, width, height):
+    return (f"gfxcapture=hmonitor={monitor}:capture_cursor={draw}:display_border=0:"
+            f"max_framerate={fps}:width={width}:height={height}:"
+            "resize_mode=scale:scale_mode=bicubic")
+
+
 def _multi_gpu_inputs(selected, sizes, positions, fps, draw):
     # The GPU compositor copies full-size tiles and cannot rescale them.
     if len(selected) != 2 or positions is None:
@@ -788,6 +858,7 @@ def _build_multi_capture_cmd(ffmpeg, cfg, enc_name, enc_args, output, selected):
     draw = int(bool(cfg.get("draw_mouse")))
     binary = BASE / MULTI_GPU_FFMPEG_DIR / "ffmpeg.exe"
     sizes, positions = _multi_layout(selected, rects, height)
+    enc_name = _multi_encoder(enc_name, sizes, positions)
     if (len(selected) == 2 and enc_name in GPU_FRAME_ENCODERS and binary.is_file()
             and all(rect is not None and size == rect[2:]
                     for size, rect in zip(sizes, geometry))):
@@ -802,12 +873,33 @@ def _build_multi_capture_cmd(ffmpeg, cfg, enc_name, enc_args, output, selected):
                 if inputs is not None:
                     return _capture_command(str(binary), cfg, enc_name, enc_args, inputs, output), key
 
-    route = "DXGI multi / YUV420 queues + CPU stack"
-    key = str(ffmpeg), enc_name, tuple(selected), geometry, height, fps, draw, route
-    if key in _failed_gpu_paths:
-        return None, None
-    inputs = _multi_capture_inputs(selected, rects, fps, height, draw, low_memory=True)
-    return _capture_command(ffmpeg, cfg, enc_name, enc_args, inputs, output), key
+    if (positions is not None and any(size != rect[2:] for size, rect in zip(sizes, geometry))
+            and os.environ.get("CLIPTOOL_CAPTURE_BACKEND", "").lower() != "dxgi"
+            and "gfxcapture" in _capture_filters(ffmpeg)):
+        monitors = tuple(_monitor_handle(rect) for rect in geometry)
+        if all(monitors):
+            # Reuse the driver's device and allocations across WGC sources.
+            # Separate devices still work when a shared device cannot capture every output.
+            shared_device = ["-init_hw_device", "d3d11va=cliptool_scaled",
+                             "-filter_hw_device", "cliptool_scaled"]
+            routes = [
+                (shared_device, "yuv420p", "WGC multi / shared D3D11 scale + YUV420 stack"),
+                ([], "yuv420p", "WGC multi / D3D11 scale + YUV420 stack"),
+            ]
+            if height == 720 and enc_name in ("h264_nvenc", "hevc_nvenc"):
+                routes.insert(0, (shared_device, "nv12", "WGC multi / shared D3D11 scale + NV12 stack"))
+            for device, tile_format, route in routes:
+                key = str(ffmpeg), enc_name, tuple(selected), geometry, height, fps, draw, route
+                if key not in _failed_gpu_paths:
+                    inputs = _multi_capture_inputs(selected, rects, fps, height, draw,
+                                                   wgc_monitors=monitors,
+                                                   dup_frames=_wgc_supports_dup_frames(ffmpeg),
+                                                   shared_device=bool(device), tile_format=tile_format)
+                    pixel_format = ["-pix_fmt", "+nv12"] if tile_format == "nv12" else []
+                    return _capture_command(ffmpeg, cfg, enc_name, enc_args + pixel_format,
+                                            device + inputs, output), key
+
+    return None, None
 
 
 def build_gpu_capture_cmd(ffmpeg, c, enc_name, enc_args, output_args):
@@ -860,9 +952,7 @@ def build_gpu_capture_cmd(ffmpeg, c, enc_name, enc_args, output_args):
             if monitor:
                 # The WGC source scales with D3D11 and passes hardware RGB frames
                 # directly to NVENC. The fps filter normalizes capture timestamps.
-                wgc = (f"gfxcapture=hmonitor={monitor}:capture_cursor={draw}:display_border=0:"
-                       f"max_framerate={fps}:width={target_w}:height={target_h}:"
-                       "resize_mode=scale:scale_mode=bicubic")
+                wgc = _wgc_grab(monitor, draw, fps, target_w, target_h)
                 candidates.append(("WGC/D3D11", {"gfxcapture", "fps"}, wgc))
         scale = f"{grab},scale_d3d11=width={target_w}:height={target_h}:format=nv12"
         candidates.append(("DXGI/D3D11 NV12", {"ddagrab", "scale_d3d11"}, scale))
@@ -889,6 +979,8 @@ def capture_log_line(cmd, gpu_path):
     encoder = cmd[cmd.index("-c:v") + 1]
     if gpu_path is not None:
         route = gpu_path[-1]
+    elif any("xstack=inputs=" in arg for arg in cmd):
+        route = "DXGI multi / YUV420 stack"
     elif any("hwdownload" in arg for arg in cmd):
         route = "DXGI + CPU copy/scale"
     else:
@@ -1229,34 +1321,38 @@ class Recorder:
             self.save_lock.release()
 
     def _clip_snapshot(self, end_at):
-        """Дожидается закрытого сегмента, покрывающего запрошенный конец клипа."""
+        """Prefer the requested end, retaining recent complete segments if capture stalls."""
         deadline = time.monotonic() + max(end_at - time.time(), 0) + 4
         after_index = self.last_index if self.cfg["continue_from_last_clip"] else -1
         limit = max(1, int(self.cfg["clip_seconds"] / SEG_SECONDS))
         while not self.stop_flag:
             self.poll_segments()
+            expired = time.monotonic() >= deadline
             with self.list_lock:
-                if time.time() >= end_at and self.finished:
+                if self.finished and time.time() >= end_at:
                     offset = statistics.median(self.offsets)
-                    if offset + self.finished[self.latest_segment][2] >= end_at:
-                        last = next(i for i, segment in self.finished.items()
-                                    if offset + segment[2] >= end_at)
+                    latest_end = offset + self.finished[self.latest_segment][2]
+                    stalled = self.proc is not None and self.proc.poll() is not None
+                    if latest_end >= end_at or ((expired or stalled) and end_at - latest_end <= 4):
+                        last = next((i for i, segment in self.finished.items()
+                                     if offset + segment[2] >= end_at), self.latest_segment)
                         ready = []
                         for i in reversed(self.finished):
                             if i > last:
                                 continue
                             if i <= after_index:
                                 break
-                            if self.finished[i][0].exists():
-                                ready.append(i)
-                                if len(ready) == limit:
-                                    break
-                        if ready and ready[0] == last:
+                            if not self.finished[i][0].exists():
+                                break
+                            ready.append(i)
+                            if len(ready) == limit:
+                                break
+                        if ready:
                             self.pin_from = ready[-1]
                             return last, offset + self.finished[last][2], [
                                 self.finished[i] for i in reversed(ready)]
                         break
-            if time.monotonic() >= deadline:
+            if expired:
                 break
             time.sleep(0.05)
         return None
@@ -1271,7 +1367,8 @@ class Recorder:
         total = sum(max(end - start, 0.0) for _, start, end, _ in segments)
         if total <= 0:
             total = len(segs) * SEG_SECONDS
-        extra = max(seg_end - end_at, 0)
+        end_at = min(end_at, seg_end)
+        extra = seg_end - end_at
         length = total - extra
         if length <= 0:
             print("[!] конец клипа раньше доступных кадров")
@@ -1305,7 +1402,17 @@ class Recorder:
                     return False
                 if has_audio:
                     self.add_audio(silent, pending, end_at)
-                pending.replace(out)
+                # Instant replay can save more than one clip in the same second.
+                destination = out
+                suffix = 2
+                while True:
+                    try:
+                        pending.rename(destination)
+                        out = destination
+                        break
+                    except FileExistsError:
+                        destination = out.with_stem(f"{out.stem} ({suffix})")
+                        suffix += 1
             finally:
                 lst.unlink(missing_ok=True)
                 if has_audio:

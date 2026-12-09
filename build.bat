@@ -1,10 +1,13 @@
 @echo off
 chcp 65001 >nul
-cd /d "%~dp0"
-title ClipTool 1.5 - Build
+cd /d "%~dp0" || exit /b 1
+setlocal
+set "NONINTERACTIVE="
+if /i "%~1"=="--release" set "NONINTERACTIVE=1"
+title ClipTool - Build
 
 echo ========================================
-echo          ClipTool 1.5 BUILD
+echo          ClipTool BUILD
 echo ========================================
 echo.
 
@@ -31,10 +34,13 @@ if not exist "%FF%" goto :ff_fail
 :ff_check
 "%FF%" -hide_banner -filters 2>nul | findstr /c:"ddagrab" >nul
 if errorlevel 1 goto :ff_fail
-for %%E in (h264_nvenc h264_amf h264_qsv libx264) do (
+for %%E in (h264_nvenc hevc_nvenc h264_amf h264_qsv libx264) do (
     "%FF%" -hide_banner -encoders 2>nul | findstr /c:"%%E" >nul
     if errorlevel 1 goto :ff_fail
 )
+if not exist "ffmpeg-multi-gpu\ffmpeg.exe" goto :ff_fail
+"ffmpeg-multi-gpu\ffmpeg.exe" -hide_banner -filters 2>nul | findstr /c:"cliptool_d3d11_stack" >nul
+if errorlevel 1 goto :ff_fail
 goto :ff_ready
 
 :ff_fail
@@ -64,7 +70,7 @@ if not exist "installer\ClipTool.iss" (
 REM Установка зависимостей
 echo [1/5] Installing packages...
 
-python -m pip install --upgrade pyinstaller PySide6 pyaudiowpatch numpy pillow
+python -m pip install pyinstaller PySide6 pyaudiowpatch numpy pillow
 
 if errorlevel 1 goto :fail
 
@@ -75,36 +81,18 @@ echo [2/5] Making icon...
 python make_icon.py
 if errorlevel 1 goto :fail
 
-REM Очистка старой сборки
+REM PyInstaller replaces the previous output and reuses analysis where possible.
 echo.
-echo [3/5] Cleaning previous build...
-
-if exist "build\ClipTool" rmdir /s /q "build\ClipTool"
-if exist "dist\ClipTool" rmdir /s /q "dist\ClipTool"
+echo [3/5] Preparing build directories...
 
 if not exist "dist" mkdir "dist"
 if not exist "dist_installer" mkdir "dist_installer"
 
 REM Сборка НОВОГО Qt интерфейса
 echo.
-echo Building ClipTool 1.5 Qt...
+echo Building ClipTool Qt...
 
-python -m PyInstaller ^
- --noconfirm ^
- --clean ^
- --onedir ^
- --noconsole ^
- --name ClipTool ^
- --icon cliptool.ico ^
- --contents-directory . ^
- --collect-all pyaudiowpatch ^
- --hidden-import PySide6.QtMultimedia ^
- --hidden-import PySide6.QtMultimediaWidgets ^
- --add-binary "%FF%;." ^
- --add-data "ffmpeg-multi-gpu;ffmpeg-multi-gpu" ^
- --add-data "applepay.mp3;." ^
- --add-data "fonts;fonts" ^
- ClipTool_Qt.pyw
+python -m PyInstaller --noconfirm ClipTool.spec
 
 if errorlevel 1 goto :fail
 
@@ -123,6 +111,11 @@ copy /y "cliptool.ico" "dist\ClipTool\cliptool.ico" >nul
 REM Проверка FFmpeg
 if not exist "dist\ClipTool\ffmpeg.exe" (
     echo ERROR: FFmpeg was not bundled.
+    goto :fail
+)
+
+if not exist "dist\ClipTool\ffmpeg-multi-gpu\ffmpeg.exe" (
+    echo ERROR: GPU FFmpeg was not bundled.
     goto :fail
 )
 
@@ -158,7 +151,7 @@ if exist "dist_installer\ClipTool-Setup.exe" (
 
 REM Сборка установщика
 echo.
-echo [5/5] Building ClipTool 1.5 installer...
+echo [5/5] Building ClipTool installer...
 
 set "TRIES=0"
 
@@ -196,9 +189,8 @@ echo Installer:
 echo dist_installer\ClipTool-Setup.exe
 echo.
 echo FFmpeg is bundled.
-echo Version: 1.5
 echo.
-pause
+if not defined NONINTERACTIVE pause
 exit /b 0
 
 :fail
@@ -208,5 +200,5 @@ echo             BUILD FAILED
 echo ========================================
 echo.
 echo Send the error screenshot if something failed.
-pause
+if not defined NONINTERACTIVE pause
 exit /b 1
