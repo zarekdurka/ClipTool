@@ -92,6 +92,9 @@ REM Сборка НОВОГО Qt интерфейса
 echo.
 echo Building ClipTool Qt...
 
+powershell.exe -NoLogo -NoProfile -Command "$exe = Join-Path (Get-Location) 'dist\ClipTool\ClipTool.exe'; if (Get-Process ClipTool -ErrorAction SilentlyContinue | Where-Object Path -eq $exe) { Write-Host 'ERROR: Close ClipTool from the system tray before rebuilding dist.'; exit 1 }"
+if errorlevel 1 goto :fail
+
 python -m PyInstaller --noconfirm ClipTool.spec
 
 if errorlevel 1 goto :fail
@@ -144,11 +147,6 @@ if not defined ISCC (
 
 echo Using: %ISCC%
 
-REM Удаление старого установщика
-if exist "dist_installer\ClipTool-Setup.exe" (
-    del /q "dist_installer\ClipTool-Setup.exe"
-)
-
 REM Сборка установщика
 echo.
 echo [5/5] Building ClipTool installer...
@@ -160,7 +158,7 @@ set /a TRIES+=1
 
 "%ISCC%" "installer\ClipTool.iss"
 
-if not errorlevel 1 goto :success
+if not errorlevel 1 goto :wrap_setup
 
 if %TRIES% lss 3 (
     echo Installer failed. Retrying in 8 seconds...
@@ -169,6 +167,10 @@ if %TRIES% lss 3 (
 )
 
 goto :fail
+
+:wrap_setup
+powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "installer\Build-SetupWindow.ps1"
+if errorlevel 1 goto :fail
 
 :success
 

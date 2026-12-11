@@ -135,7 +135,12 @@ class _Source:
             t0 = self.last_end
         self.last_end = t0 + dur
         with self.lock:
-            self.chunks.append((t0, pcm))
+            # Repeated packets (especially digital silence) share immutable bytes.
+            # A full recording reads its own spool, with replay suspended.
+            if self.spool is None:
+                if self.chunks and self.chunks[-1][1] == pcm:
+                    pcm = self.chunks[-1][1]
+                self.chunks.append((t0, pcm))
             limit = now - self.keep
             while self.chunks and self.chunks[0][0] < limit:
                 self.chunks.popleft()

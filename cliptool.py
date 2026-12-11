@@ -1388,7 +1388,7 @@ class Recorder:
         has_audio = self.audio is not None and (
             getattr(self.audio, "has_mic", True) or getattr(self.audio, "has_system", True))
         movflags = [] if has_audio else ["-movflags", "+faststart"]
-        with tempfile.TemporaryDirectory(prefix="cliptool_", dir=out_dir) as staging:
+        with tempfile.TemporaryDirectory(prefix=".cliptool-export-", dir=out_dir) as staging:
             pending = Path(staging) / "clip.mp4"
             silent = BUF / "silent.mp4" if has_audio else pending
             try:

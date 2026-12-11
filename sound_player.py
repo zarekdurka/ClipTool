@@ -15,13 +15,12 @@ import time
 import wave
 from pathlib import Path
 
-import numpy as np
 
 NO_WINDOW = 0x08000000
 RATE = 48000
 MAX_SECONDS = 10          # длиннее обрезаем: это короткий сигнал, а не музыка
 MAX_FILE_MB = 100         # огромные файлы даже не пытаемся разбирать
-LEAD_SECONDS = 0.25       # тишина перед сигналом: пока устройство «просыпается», съедается она, а не звук
+LEAD_SECONDS = 0.05       # небольшой запас на открытие потока перед началом сигнала
 TAIL_SECONDS = 0.35       # тишина после, чтобы конец не обрезало при закрытии потока
 FILE_TYPES = [("Звуковые файлы", "*.mp3 *.wav *.ogg *.flac *.m4a *.aac *.opus *.wma"),
               ("Все файлы", "*.*")]
@@ -57,6 +56,7 @@ def convert_to_wav(ffmpeg, src, dst, max_seconds=MAX_SECONDS):
 
 def read_wav(path):
     """wav (48 кГц, 16 бит, стерео) -> массив int16 формы (кадры, 2)."""
+    import numpy as np
     with wave.open(str(path), "rb") as w:
         if w.getsampwidth() != 2:
             raise SoundError("неподдерживаемый wav")
@@ -70,6 +70,7 @@ def read_wav(path):
 
 
 def _resample(data, src_rate, dst_rate):
+    import numpy as np
     if src_rate == dst_rate or len(data) == 0:
         return data
     n = max(1, int(round(len(data) * dst_rate / src_rate)))
@@ -83,6 +84,7 @@ def _resample(data, src_rate, dst_rate):
 
 def prepare_samples(data, volume, src_rate, dst_rate, dst_channels):
     """Громкость + частота + число каналов устройства -> int16 (кадры, каналы)."""
+    import numpy as np
     x = data.astype(np.float32) * float(volume)
     x = _resample(x, src_rate, dst_rate)
     x = np.asarray(x, dtype=np.float32)
@@ -154,6 +156,13 @@ class SoundPlayer:
         return self._cache[1]
 
     # ---- воспроизведение ----
+    def warm_up(self, cfg):
+        try:
+            with self._cache_lock:
+                self.samples(cfg)
+        except Exception as exc:
+            self.log(f"звук не подготовлен: {exc}")
+
     def play(self, cfg):
         """Запускает звук в отдельном потоке. Возвращает (t_начала, t_конца) - «окно»,
         которое надо вырезать из записи системного звука, либо None, если играть нечего

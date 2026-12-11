@@ -4,6 +4,7 @@
 "alt+`", "ctrl+shift+f9", "alt+vk:192". Для обычных клавиш (буквы, цифры, F1-F24, Ё)
 пишется читаемое имя, для всех остальных - "vk:<код клавиши Windows>".
 Старые конфиги ("alt+`", "alt+f9", "ctrl+a") читаются как раньше.
+Можно задать любые 1-3 клавиши, например "q+e+r" или "ctrl+shift".
 """
 import ctypes
 import re
@@ -35,6 +36,7 @@ _NAMES = {
     0xAF: "Громкость +", 0xB0: "Следующий трек", 0xB1: "Предыдущий трек",
     0xB2: "Стоп", 0xB3: "Плей/пауза",
     VK_OEM_3: "Ё ( ` )",
+    0x10: "Shift", 0x11: "Ctrl", 0x12: "Alt", 0x1B: "Esc", 0x5B: "Win", 0x5C: "Win",
 }
 _NAMES.update({0x60 + i: f"Num {i}" for i in range(10)})
 _NAMES.update({0x70 + i: f"F{i + 1}" for i in range(24)})
@@ -100,12 +102,94 @@ def split_hotkey(text):
     return [m for m in MOD_ORDER if MOD_BITS[m] & mods], vk
 
 
+MAX_KEYS = 3
+MOD_VK = {"ctrl": 0x11, "alt": 0x12, "shift": 0x10}
+_WIN = {0x5B, 0x5C}
+# системные сочетания Windows (запрещены и они, и всё, что их содержит)
+_SYSTEM = ({0x11, 0x12, 0x2E}, {0x12, 0x09}, {0x12, 0x73}, {0x12, 0x1B},
+           {0x11, 0x1B})  # Ctrl+Shift+Esc тоже попадает сюда
+# служебные клавиши, которые нельзя назначить в одиночку
+_SERVICE_ALONE = {0x0D, 0x08, 0x09, 0x1B, 0x25, 0x26, 0x27, 0x28, 0x10, 0x11, 0x12}
+# не опрашиваем: мышь, левые/правые копии Shift/Ctrl/Alt, служебные коды раскладок (IME)
+_SCAN_SKIP = set(range(0x15, 0x1B)) | set(range(0xA0, 0xA6)) | {0xE5, 0xE7, 0xFF}
+
+
+def parse_keys(text):
+    """'ctrl+q+e' -> [0x11, 0x51, 0x45]. Пустая строка -> []. ValueError, если не поняли."""
+    keys = []
+    for part in [p.strip().lower() for p in str(text or "").split("+")]:
+        if not part:
+            continue
+        if part == "win":
+            vk = 0x5B
+        elif part in MOD_VK:
+            vk = MOD_VK[part]
+        else:
+            vk = parse_hotkey(part)[1]
+        if vk not in keys:
+            keys.append(vk)
+    return keys
+
+
+def make_keys(keys):
+    """Список кодов клавиш -> строка для config.json (Ctrl/Alt/Shift всегда впереди)."""
+    mods = [m for m in MOD_ORDER if MOD_VK[m] in keys]
+    rest = ["win" if vk in _WIN else make_hotkey([], vk)
+            for vk in keys if vk not in MOD_VK.values()]
+    return "+".join(mods + rest)
+
+
+def check_keys(keys):
+    """Почему это сочетание нельзя назначить. Пустая строка - можно."""
+    pressed = set(keys)
+    if len(pressed) > MAX_KEYS:
+        return f"Можно не больше {MAX_KEYS} клавиш."
+    if pressed & _WIN or any(combo <= pressed for combo in _SYSTEM):
+        return "Это системное сочетание Windows, его назначить нельзя."
+    if len(pressed) == 1 and pressed <= _SERVICE_ALONE:
+        return f"{vk_name(next(iter(pressed)))} в одиночку назначить нельзя, добавьте ещё клавишу."
+    return ""
+
+
+def native_hotkey(keys):
+    """(маска, клавиша) для RegisterHotKey или None, если сочетание надо ловить опросом.
+
+    Опросом ловим всё необычное, а также печатные клавиши без Ctrl/Alt: RegisterHotKey
+    забрал бы их себе, и они перестали бы печататься."""
+    mods = [m for m in MOD_ORDER if MOD_VK[m] in keys]
+    rest = [vk for vk in keys if vk not in MOD_VK.values()]
+    if len(rest) != 1 or rest[0] in _WIN:
+        return None
+    vk = rest[0]
+    if "ctrl" not in mods and "alt" not in mods:
+        if vk not in SAFE_ALONE or (vk == 0x7B and not mods):  # F12 Windows не отдаёт
+            return None
+    return sum(MOD_BITS[m] for m in mods), vk
+
+
+def conflicts(first, second):
+    """True, если одно нажатие запустило бы оба действия."""
+    a, b = set(parse_keys(first)), set(parse_keys(second))
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if native_hotkey(list(a)) and native_hotkey(list(b)):
+        return False  # Windows сама различает Alt+F9 и Alt+Shift+F9
+    return a <= b or b <= a
+
+
+def pressed_keys():
+    """Все клавиши, зажатые прямо сейчас (для поля выбора)."""
+    user32 = ctypes.windll.user32
+    return [vk for vk in range(0x08, 0xFF)
+            if vk not in _SCAN_SKIP and user32.GetAsyncKeyState(vk) & 0x8000]
+
+
 def describe(text):
     """Строка для людей: 'Alt + F9'. Пустой хоткей -> 'не назначена'."""
-    names, vk = split_hotkey(text)
-    if vk is None:
-        return "не назначена"
-    return " + ".join([m.capitalize() for m in names] + [vk_name(vk)])
+    keys = parse_keys(text)
+    return " + ".join(vk_name(vk) for vk in keys) if keys else "не назначена"
 
 
 def needs_modifier(vk):
