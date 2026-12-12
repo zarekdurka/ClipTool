@@ -762,11 +762,12 @@ def build_capture_cmd(ffmpeg, c, enc_name, enc_args, output_args):
 
 
 def _capture_command(ffmpeg, c, enc_name, enc_args, inputs, output_args):
+    fps = str(int(c["fps"]))
     br = int(c["bitrate_kbps"])
     return [ffmpeg, "-hide_banner", "-loglevel", "warning", "-y", *inputs,
             "-c:v", enc_name, *enc_args,
             "-b:v", f"{br}k", "-maxrate", f"{br}k", "-bufsize", f"{br * 2}k",
-            "-g", str(int(c["fps"])), "-bf", "0", *output_args]
+            "-r", fps, "-fps_mode:v", "cfr", "-g", fps, "-bf", "0", *output_args]
 
 
 @lru_cache(maxsize=8)
@@ -853,7 +854,11 @@ def _multi_gpu_inputs(selected, sizes, positions, fps, draw):
         return None
     if max(x0 + w0, x1 + w1, y0 + h0, y1 + h1) > 16384:
         return None
-    sources = [f"ddagrab=output_idx={idx}:framerate={fps}:draw_mouse={draw}:output_fmt=bgra[m{i}]"
+    # DXGI sources in this graph are polled in turn. At high FPS the two waits
+    # can leave the encoder with mostly duplicates. A 1 ms polling interval
+    # avoids those waits while the output cadence stays at the requested FPS.
+    poll_fps = 1000 if fps > 60 else fps
+    sources = [f"ddagrab=output_idx={idx}:framerate={poll_fps}:draw_mouse={draw}:output_fmt=bgra[m{i}]"
                for i, idx in enumerate(selected)]
     composite = f"[m0][m1]cliptool_d3d11_stack=x0={x0}:y0={y0}:x1={x1}:y1={y1}[vout]"
     return ["-init_hw_device", "d3d11va=cliptool_multi", "-filter_hw_device", "cliptool_multi",
@@ -995,7 +1000,9 @@ def capture_log_line(cmd, gpu_path):
     else:
         route = "DXGI/D3D11 direct"
     graph = " ; ".join(arg for arg in cmd if arg.startswith(("ddagrab=", "gfxcapture=")))
-    return f"{route} | {encoder} | {cmd[0]} | {graph}"
+    fps = cmd[cmd.index("-r") + 1]
+    bitrate = cmd[cmd.index("-b:v") + 1]
+    return f"{route} | {encoder} | {fps} fps, {bitrate} | {cmd[0]} | {graph}"
 
 
 def disable_gpu_capture(key, log=print):
