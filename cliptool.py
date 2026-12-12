@@ -220,7 +220,7 @@ def _adapter_rect(device_name):
         return None
 
 
-def _enumerate_monitors():
+def _enumerate_monitors(*, include_identity=False):
     """Названия физических мониторов + индексы ddagrab + их реальные координаты."""
     # Некоторые мониторы отдают Windows только код EDID вместо названия модели.
     # Для известных кодов используем нормальные пользовательские названия.
@@ -269,12 +269,21 @@ def _enumerate_monitors():
                         if not name:
                             parts = monitor.DeviceID.split("\\")
                             name = parts[1] if len(parts) > 1 else "Монитор"
-                        result.append((name, len(result), rect))
+                        entry = (name, len(result), rect)
+                        if include_identity:
+                            interface = DISPLAY_DEVICE()
+                            interface.cb = ctypes.sizeof(interface)
+                            # EDD_GET_DEVICE_INTERFACE_NAME includes the PnP instance.
+                            has_interface = user32.EnumDisplayDevicesW(
+                                adapter.DeviceName, child_index, ctypes.byref(interface), 1)
+                            identity = (interface.DeviceID if has_interface else '') or monitor.DeviceID
+                            entry += (identity.casefold(),)
+                        result.append(entry)
                     child_index += 1
             adapter_index += 1
     except Exception:
         pass
-    return result or [("Монитор 1", 0, None)]
+    return result or [("Монитор 1", 0, None, "") if include_identity else ("Монитор 1", 0, None)]
 
 
 def get_monitors():

@@ -1,5 +1,6 @@
 ﻿import sys, os, ctypes, json, threading, time, subprocess, tempfile, winreg, hashlib, re, shutil
 from pathlib import Path
+from ctypes import wintypes
 from stat import FILE_ATTRIBUTE_REPARSE_POINT
 
 if __name__ == '__main__':
@@ -4549,10 +4550,13 @@ class ReplayIndicator(W.QWidget):
         self._transparency = 0
         self._corner = 'bottom_right'
         self._monitor = '0'
+        self._monitor_id = ''
         self._custom_x = 900
         self._custom_y = 900
-        self._drag_offset = None
-        self._drag_screen = None
+        self._drag_start = self._drag_anchor = self._drag_result = None
+        self._display_key = None
+        self._displays = {}
+        self._monitor_ids = {}
         self._locked = False
         self._last_target = None
         # Keep animation objects alive for the lifetime of the indicator.
@@ -4591,8 +4595,7 @@ class ReplayIndicator(W.QWidget):
         if locked == self._locked:
             return
         self._locked = locked
-        self._drag_offset = None
-        self._drag_screen = None
+        self._drag_start = self._drag_anchor = self._drag_result = None
         self.setCursor(C.Qt.CursorShape.ArrowCursor if locked else C.Qt.CursorShape.OpenHandCursor)
         self.setAttribute(C.Qt.WidgetAttribute.WA_TransparentForMouseEvents, locked)
         self._apply_window_flags()
@@ -4626,35 +4629,107 @@ class ReplayIndicator(W.QWidget):
             self.setWindowOpacity(1.0 - percent / 100)
 
     def _apply_size(self, size):
-        center = self.geometry().center()
         self.setFixedSize(size, size)
-        self.move(center.x() - size // 2, center.y() - size // 2)
+        if self.isVisible() and self._drag_start is None:
+            self._move_to_target()
         self.update()
 
-    def _target_screen(self):
+    def _display_targets(self):
         screens = G.QGuiApplication.screens()
-        try:
-            idx = int(self._monitor)
-        except (TypeError, ValueError):
-            idx = 0
-        if 0 <= idx < len(screens):
-            return screens[idx]
-        return G.QGuiApplication.primaryScreen()
+        key = [(screen, screen.geometry(), screen.devicePixelRatio()) for screen in screens]
+        if key != self._display_key:
+            self._display_key = key
+            monitors = core._enumerate_monitors(include_identity=True)
+            mapping, _ = match_monitor_screens(screens, {index: rect for _, index, rect, _ in monitors if rect})
+            self._displays = {str(index): target for index, target in mapping.items()}
+            self._monitor_ids = {str(index): identity for _, index, _, identity in monitors if index in mapping}
+        return self._displays
 
-    def _target_position(self, screen):
+    def monitor_identity(self, index):
+        self._display_targets()
+        return self._monitor_ids.get(str(index), '')
+
+    def monitor_index(self, identity):
+        self._display_targets()
+        return next((index for index, saved in self._monitor_ids.items() if identity and saved == identity), None)
+
+    def _target_display(self):
+        displays = self._display_targets()
+        index = self.monitor_index(self._monitor_id) if self._monitor_id else self._monitor
+        if index in displays:
+            return index, *displays[index]
+        primary = G.QGuiApplication.primaryScreen()
+        for index, (screen, rect) in displays.items():
+            if screen is primary:
+                return index, screen, rect
+        return self._monitor, primary, None
+
+    @staticmethod
+    def _display_area(screen, rect):
         area = screen.availableGeometry()
-        margin = 20
+        if rect is None:
+            return area, 1.0
+        x, y, width, height = rect
+        geometry = screen.geometry()
+        scale = screen.devicePixelRatio()
+        left = round((area.left() - geometry.left()) * scale)
+        top = round((area.top() - geometry.top()) * scale)
+        right = round((geometry.right() - area.right()) * scale)
+        bottom = round((geometry.bottom() - area.bottom()) * scale)
+        return C.QRect(x + left, y + top, width - left - right, height - top - bottom), scale
+
+    def _target_position(self, area, size, margin):
+        max_x = max(0, area.width() - size.width())
+        max_y = max(0, area.height() - size.height())
         if self._corner == 'custom':
-            x = area.left() + int(max(0, min(1000, self._custom_x)) / 1000 * max(0, area.width() - self.width()))
-            y = area.top() + int(max(0, min(1000, self._custom_y)) / 1000 * max(0, area.height() - self.height()))
-            return C.QPoint(x, y)
-        positions = {
-            'top_left': C.QPoint(area.left() + margin, area.top() + margin),
-            'top_right': C.QPoint(area.right() - self.width() - margin, area.top() + margin),
-            'bottom_left': C.QPoint(area.left() + margin, area.bottom() - self.height() - margin),
-            'bottom_right': C.QPoint(area.right() - self.width() - margin, area.bottom() - self.height() - margin),
-        }
-        return positions.get(self._corner, positions['bottom_right'])
+            x = round(max(0, min(1000, self._custom_x)) * max_x / 1000)
+            y = round(max(0, min(1000, self._custom_y)) * max_y / 1000)
+        else:
+            inset_x = min(margin, max_x // 2)
+            inset_y = min(margin, max_y // 2)
+            x = inset_x if self._corner in ('top_left', 'bottom_left') else max_x - inset_x
+            y = inset_y if self._corner in ('top_left', 'top_right') else max_y - inset_y
+        return area.topLeft() + C.QPoint(x, y)
+
+    def _move_to_target(self):
+        _, screen, rect = self._target_display()
+        if screen is None:
+            return
+        area, scale = self._display_area(screen, rect)
+        size = C.QSize(round(self.width() * scale), round(self.height() * scale))
+        pos = self._target_position(area, size, round(20 * scale))
+        target = (screen, rect, pos, size)
+        if target != self._last_target:
+            self._place_indicator(pos, size, screen, rect)
+            self._last_target = target
+
+    def _place_indicator(self, pos, size, screen, rect):
+        if rect is not None:
+            place = ctypes.windll.user32.SetWindowPos
+            place.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                              ctypes.c_int, ctypes.c_int, wintypes.UINT]
+            place.restype = wintypes.BOOL
+            if place(int(self.winId()), None, pos.x(), pos.y(), size.width(), size.height(),
+                     0x0010 | 0x0004):  # SWP_NOACTIVATE | SWP_NOZORDER
+                return
+            scale = screen.devicePixelRatio()
+            origin = screen.geometry().topLeft()
+            pos = origin + C.QPoint(round((pos.x() - rect[0]) / scale), round((pos.y() - rect[1]) / scale))
+        if self._drag_start is None and self.screen() is not screen:
+            self.setScreen(screen)
+        self.move(pos)
+
+    def _cursor_display(self, event):
+        displays = self._display_targets()
+        if displays:
+            point = wintypes.POINT()
+            if ctypes.windll.user32.GetCursorPos(ctypes.byref(point)):
+                pos = C.QPoint(point.x, point.y)
+                for index, (screen, rect) in displays.items():
+                    if C.QRect(*rect).contains(pos):
+                        return pos, (index, screen, rect)
+                return pos, self._target_display()
+        return event.globalPosition().toPoint(), self._target_display()
 
     def set_state(self, enabled, visible=True, cfg=None):
         enabled, visible = bool(enabled), bool(visible)
@@ -4662,6 +4737,7 @@ class ReplayIndicator(W.QWidget):
         self._active, self._enabled = enabled, visible
         self._corner = str(cfg.get('indicator_corner', 'bottom_right'))
         self._monitor = str(cfg.get('indicator_monitor', '0'))
+        self._monitor_id = str(cfg.get('indicator_monitor_id') or '')
         self._custom_x = int(cfg.get('indicator_custom_x', 900))
         self._custom_y = int(cfg.get('indicator_custom_y', 900))
         color = str(cfg.get('indicator_color', 'white'))
@@ -4673,28 +4749,26 @@ class ReplayIndicator(W.QWidget):
         if not visible or not enabled:
             if self.isVisible():
                 self.hide()
+            self._drag_start = self._drag_anchor = self._drag_result = None
+            self._last_target = None
             return
-        screen = self._target_screen()
-        if screen:
-            target = self._target_position(screen)
-            if self._drag_offset is None and self.pos() != target:
-                # Corner/monitor/custom-position changes are intentional teleports,
-                # not animated travel across the desktop.
-                # Position changes are instant teleports; never animate travel.
-                self.move(target)
-                self._last_target = target
         if not self.isVisible():
+            if self._drag_start is None:
+                self._move_to_target()
             self.show()
             self.raise_()
             self._apply_window_flags()
+            self._last_target = None
         elif color_changed:
             self.update()
+        if self._drag_start is None:
+            self._move_to_target()
 
     def mousePressEvent(self, event):
-        if event.button() == C.Qt.MouseButton.LeftButton:
-            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
-            self._drag_screen = self._target_screen()
-            self.setCursor(C.Qt.CursorShape.ClosedHandCursor)
+        if not self._locked and event.button() == C.Qt.MouseButton.LeftButton:
+            self._drag_start, _ = self._cursor_display(event)
+            self._drag_anchor = (event.position().x() / self.width(), event.position().y() / self.height())
+            self._drag_result = None
             event.accept()
             return
         super().mousePressEvent(event)
@@ -4703,15 +4777,26 @@ class ReplayIndicator(W.QWidget):
         if self._locked:
             event.ignore()
             return
-        if self._drag_offset is not None and event.buttons() & C.Qt.MouseButton.LeftButton:
-            screen = G.QGuiApplication.screenAt(event.globalPosition().toPoint()) or self._drag_screen or self._target_screen()
-            area = screen.availableGeometry()
-            pos = event.globalPosition().toPoint() - self._drag_offset
-            x = max(area.left(), min(pos.x(), area.right() - self.width() + 1))
-            y = max(area.top(), min(pos.y(), area.bottom() - self.height() + 1))
-            self.move(x, y)
-            self._drag_screen = screen
-            self._last_target = C.QPoint(x, y)
+        if self._drag_start is not None and event.buttons() & C.Qt.MouseButton.LeftButton:
+            cursor, (index, screen, rect) = self._cursor_display(event)
+            if screen is None:
+                return
+            area, scale = self._display_area(screen, rect)
+            if self._drag_result is None:
+                distance = G.QGuiApplication.styleHints().startDragDistance() * scale
+                if (cursor - self._drag_start).manhattanLength() < distance:
+                    event.accept()
+                    return
+                self.setCursor(C.Qt.CursorShape.ClosedHandCursor)
+            size = C.QSize(round(self.width() * scale), round(self.height() * scale))
+            max_x = max(0, area.width() - size.width())
+            max_y = max(0, area.height() - size.height())
+            anchor_x, anchor_y = self._drag_anchor
+            x = max(0, min(cursor.x() - area.x() - round(anchor_x * size.width()), max_x))
+            y = max(0, min(cursor.y() - area.y() - round(anchor_y * size.height()), max_y))
+            self._place_indicator(area.topLeft() + C.QPoint(x, y), size, screen, rect)
+            self._last_target = None
+            self._drag_result = (round(1000 * x / max(1, max_x)), round(1000 * y / max(1, max_y)), index)
             event.accept()
             return
         super().mouseMoveEvent(event)
@@ -4720,20 +4805,12 @@ class ReplayIndicator(W.QWidget):
         if self._locked:
             event.ignore()
             return
-        if event.button() == C.Qt.MouseButton.LeftButton and self._drag_offset is not None:
-            self._drag_offset = None
+        if event.button() == C.Qt.MouseButton.LeftButton and self._drag_start is not None:
+            result = self._drag_result
+            self._drag_start = self._drag_anchor = self._drag_result = None
             self.setCursor(C.Qt.CursorShape.OpenHandCursor)
-            screen = self._drag_screen or self._target_screen()
-            area = screen.availableGeometry()
-            max_x = max(1, area.width() - self.width())
-            max_y = max(1, area.height() - self.height())
-            nx = int(round((self.x() - area.left()) * 1000 / max_x))
-            ny = int(round((self.y() - area.top()) * 1000 / max_y))
-            screens = G.QGuiApplication.screens()
-            if screen in screens:
-                self._monitor = str(screens.index(screen))
-            self._corner = 'custom'
-            self.positionChanged.emit(max(0, min(1000, nx)), max(0, min(1000, ny)), self._monitor)
+            if result is not None:
+                self.positionChanged.emit(*result)
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -4849,6 +4926,23 @@ def tray_icons(vibe="dark"):
     return result
 
 
+def match_monitor_screens(screens, rects):
+    mapping, free = {}, list(screens)
+    for idx, (x, y, w, h) in sorted(rects.items()):
+        if not free:
+            break
+        def miss(s):
+            g, d = s.geometry(), s.devicePixelRatio()
+            size = abs(g.width() * d - w) + abs(g.height() * d - h)
+            # Windows keeps screen origins in desktop coordinates even at fractional DPI.
+            pos = abs(g.x() - x) + abs(g.y() - y)
+            return (size > 3, pos)
+        best = min(free, key=miss)
+        mapping[idx] = (best, (x, y, w, h))
+        free.remove(best)
+    return mapping, free
+
+
 def popup_screens(cfg):
     """Экраны Qt, на которых показывать окошки: по настройке popup_monitor.
 
@@ -4863,19 +4957,7 @@ def popup_screens(cfg):
         rects = core.monitor_rects()
     except Exception:
         rects = {}
-    mapping, free = {}, list(screens)
-    for idx, (x, y, w, h) in sorted(rects.items()):
-        if not free:
-            break
-        def miss(s):
-            g, d = s.geometry(), s.devicePixelRatio()
-            size = abs(g.width() * d - w) + abs(g.height() * d - h)
-            # Windows keeps screen origins in desktop coordinates even at fractional DPI.
-            pos = abs(g.x() - x) + abs(g.y() - y)
-            return (size > 3, pos)
-        best = min(free, key=miss)
-        mapping[idx] = (best, (x, y, w, h))
-        free.remove(best)
+    mapping, free = match_monitor_screens(screens, rects)
     if mode == 'both':
         return list(mapping.values()) + [(screen, None) for screen in free]
     fallback_target = next((target for target in mapping.values() if target[0] is fallback), (fallback, None))
@@ -5306,6 +5388,19 @@ class Main(glass.GlassWindow):
         self._tray_title = None
         self.replay_indicator = ReplayIndicator()
         self.replay_indicator.positionChanged.connect(self._save_indicator_position)
+        indicator_id = cfg.get('indicator_monitor_id')
+        if indicator_id:
+            index = self.replay_indicator.monitor_index(indicator_id)
+            if index is not None:
+                cfg['indicator_monitor'] = index
+        else:
+            indicator_id = self.replay_indicator.monitor_identity(cfg.get('indicator_monitor', '0'))
+            if indicator_id:
+                cfg['indicator_monitor_id'] = indicator_id
+                try:
+                    self.persist()
+                except OSError:
+                    pass
         self._clip_busy = False
         self._clip_flash_until = 0.0
         self._last_record_state = rec.IDLE
@@ -6077,6 +6172,9 @@ class Main(glass.GlassWindow):
         core.write_config(self.cfg)
 
     def change(self, values):
+        if 'indicator_monitor' in values:
+            identity = self.replay_indicator.monitor_identity(values['indicator_monitor'])
+            values = {**values, 'indicator_monitor_id': identity}
         if self.recorder.state != rec.IDLE:
             locked = ('rec_height', 'rec_fps', 'rec_bitrate_kbps', 'rec_monitor_mode')
             values = {key: value for key, value in values.items() if key not in locked}
