@@ -57,7 +57,7 @@ class GlassArtwork:
             rect = C.QRectF(widget.rect())
             if self.surface == 'window':
                 self._render_window(layer_painter, rect, light, square)
-            elif self.surface == 'feature':
+            elif self.surface in ('feature', 'libraryHeader'):
                 self._render_feature(layer_painter, rect, light)
             else:
                 self._render(layer_painter, rect, light)
@@ -83,12 +83,18 @@ class GlassArtwork:
         painter.fillRect(r, paper)
         _glow(painter, C.QPointF(w * .85, -22), w * .26, '#d4c8f2' if light else '#8345cd', 94 if light else 88)
         _glow(painter, C.QPointF(w * .63, -32), w * .18, '#fff0e3' if light else '#bc69fa', 105 if light else 45)
-        if not light:
+        light_library = light and not rail
+        if light_library:
+            _glow(painter, C.QPointF(w * .86, 0), w * .31, '#bda2ee', 102)
+            _glow(painter, C.QPointF(w * .10, h * 1.02), w * .44, '#d7c3f5', 116)
+        if not light or light_library:
             beam = G.QPainterPath(C.QPointF(w * .72, h * .12))
             beam.cubicTo(w * .79, h * .015, w * .91, h * .02, w * .96, -h * .07)
             violet = G.QLinearGradient(w * .72, 0, w * .96, 0)
-            for stop, alpha in ((0, 0), (.61, 110), (1, 0)):
-                violet.setColorAt(stop, G.QColor(191, 105, 255, alpha))
+            beam_color = G.QColor('#a77adf' if light else '#bf69ff')
+            for stop, alpha in ((0, 0), (.61, 95 if light else 110), (1, 0)):
+                beam_color.setAlpha(alpha)
+                violet.setColorAt(stop, beam_color)
             for width in range(84, 0, -4):
                 painter.setOpacity(.048 * exp(-.5 * (width / 34) ** 2))
                 painter.setPen(G.QPen(G.QBrush(violet), width))
@@ -139,14 +145,14 @@ class GlassArtwork:
             ribbon.cubicTo(*control[:3])
             ribbon.cubicTo(*control[3:])
             reflection = G.QLinearGradient(0, 0, rail, h * .75)
-            tints = ('#b9afea', '#ffffff', '#ffffff') if light else ('#9973e1', '#bb70ff', '#e3b1ff')
-            for stop, color, alpha in zip((0, .45, 1), tints, (0, 55, 205) if light else (0, 32, 132)):
+            tints = ('#c7b1ee', '#a97de1', '#8958d0') if light else ('#9973e1', '#bb70ff', '#e3b1ff')
+            for stop, color, alpha in zip((0, .45, 1), tints, (0, 84, 150) if light else (0, 32, 132)):
                 tint = G.QColor(color)
                 tint.setAlpha(alpha)
                 reflection.setColorAt(stop, tint)
             for width in range(67, 1, -3):
                 opacity = .132 * exp(-.5 * (width / 27) ** 2)
-                painter.setOpacity(opacity * (1 if index == 0 else .42))
+                painter.setOpacity(opacity * (1 if index == 0 else (.63 if light else .42)))
                 painter.setPen(G.QPen(G.QBrush(reflection), width, C.Qt.PenStyle.SolidLine,
                                       C.Qt.PenCapStyle.RoundCap))
                 painter.drawPath(ribbon)
@@ -171,10 +177,12 @@ class GlassArtwork:
         painter.fillPath(shape, shade)
         painter.save()
         painter.setClipPath(shape)
+        light_library_header = light and self.surface == 'libraryHeader'
         _glow(painter, C.QPointF(r.width() * .23, -r.height() * .14), r.height() * 3.4,
-              '#ffffff' if light else '#a459f4', 136 if light else 72)
+              '#ddc8fa' if light_library_header else '#ffffff' if light else '#a459f4', 136 if light else 72)
         _glow(painter, C.QPointF(r.width() * .95, r.height() * 1.1), r.height() * 2.8,
-              '#dbd8f6' if light else '#9c4ff7', 58 if light else 63)
+              '#d4bef4' if light_library_header else '#dbd8f6' if light else '#9c4ff7',
+              103 if light_library_header else 58 if light else 63)
         painter.restore()
         edge = G.QLinearGradient(0, 0, r.width() * .31, r.height())
         colors = ('#ffffff', '#f6f3fd', '#e4e0f3') if light else ('#c386ff', '#9555dd', '#8646ca')
@@ -328,13 +336,15 @@ class GlassWindow(W.QWidget):
 
 
 class WindowCaption(W.QWidget):
-    def __init__(self, owner):
+    def __init__(self, owner, *, outer_margins):
         super().__init__(owner)
-        self.setFixedHeight(31)
+        top_inset = max(0, 10 - outer_margins.top())
+        right_inset = max(0, 15 - outer_margins.right())
+        self.setFixedHeight(31 + top_inset)
         self.owner = owner
         row = W.QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(3)
+        row.setContentsMargins(0, top_inset, right_inset, 0)
+        row.setSpacing(5)
         row.addStretch()
         self.buttons = {}
         for kind, title, action in (
@@ -423,8 +433,11 @@ class GlassFrame(W.QFrame):
             path.addRoundedRect(C.QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5), 16, 16)
             painter.setRenderHint(G.QPainter.RenderHint.Antialiasing)
             painter.setClipPath(path)
+            light_library_header = light and self.artwork.surface == 'libraryHeader'
+            color = '#b995ef' if light_library_header else '#ffffff' if light else '#b77dff'
+            strength = 115 if light_library_header else 85 if light else 48
             _glow(painter, C.QPointF(self.width() * .75, 0), max(75, self.width() * .62),
-                  '#ffffff' if light else '#b77dff', round(self._reflection * (85 if light else 48)))
+                  color, round(self._reflection * strength))
         painter.end()
 
 
@@ -520,7 +533,7 @@ def icon(kind, color='#30263e', size=20, *, fitted=False):
         line((12, 18), (12, 21))
         line((8, 21), (16, 21))
     elif kind == 'minimize':
-        line((6, 15), (18, 15))
+        line((6, 12), (18, 12))
     elif kind == 'maximize':
         painter.drawRoundedRect(C.QRectF(6, 6, 12, 12), .6, .6)
     elif kind == 'restore':
@@ -667,7 +680,6 @@ QGroupBox[settingsRows="true"] QPushButton#monitorPickerButton {{padding-left:88
 QGroupBox[settingsRows="true"] QLineEdit {{font-size:19px;font-weight:400;color:{main_ink};}}
 QGroupBox[settingsRows="true"] QComboBox:hover,
 QGroupBox[settingsRows="true"] QPushButton#monitorPickerButton:hover {{background:{row_hover};}}
-QGroupBox[settingsRows="true"] QComboBox:focus,
 QGroupBox[settingsRows="true"] QPushButton#monitorPickerButton:focus {{border-color:{row_focus};background:{row_hover};}}
 QWidget#main QGroupBox#recordSettingsBox[settingsRows="true"][locked="true"] {{
     background:{locked_surface};border:1px solid transparent;
@@ -686,8 +698,8 @@ QGroupBox#clipOptionsPanel QSpinBox {{
 }}
 QGroupBox#clipOptionsPanel QSpinBox:hover {{background:{row_hover};}}
 QGroupBox#clipOptionsPanel QSpinBox:focus {{border-color:{row_focus};}}
-QScrollArea#replaySettings QScrollBar[accentScroll="true"]:vertical {{width:14px;}}
-QScrollArea#replaySettings QScrollBar[accentScroll="true"]::handle:vertical {{margin:0 3px;}}
+QScrollArea#settingsScroll QScrollBar[accentScroll="true"]:vertical {{width:14px;}}
+QScrollArea#settingsScroll QScrollBar[accentScroll="true"]::handle:vertical {{margin:0 3px;}}
 QWidget#quickPanel QFrame#quickAudioCard,QWidget#quickPanel QTabWidget::pane {{
     background:{surface};border:1px solid {edge};border-radius:15px;
 }}

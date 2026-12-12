@@ -729,6 +729,7 @@ class DetailCombo(W.QComboBox):
     def __init__(self, parent=None, *, tooltips=True):
         super().__init__(parent)
         self.setProperty('animatedArrow', True)
+        self._keyboard_focus_ring = False
         self._arrow_angle = 0.0
         self._arrow_animation = C.QVariantAnimation(self)
         self._arrow_animation.setDuration(170)
@@ -750,27 +751,66 @@ class DetailCombo(W.QComboBox):
         popup.setObjectName('detailComboPopup')
         configure_rounded_dropdown(popup)
         self._popup = popup
+        self._pressed_choice = None
         popup.installEventFilter(self)
+        view.installEventFilter(self)
+        view.viewport().installEventFilter(self)
         self.setMaxVisibleItems(7)
         self.setSizeAdjustPolicy(W.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.setMinimumContentsLength(12)
 
     def eventFilter(self, obj, event):
+        kind = event.type()
         if obj is getattr(self, '_popup', None):
-            if event.type() == C.QEvent.Type.Paint:
+            if kind == C.QEvent.Type.Paint:
                 paint_dropdown_background(obj)
                 return True
-            if event.type() in (C.QEvent.Type.Show, C.QEvent.Type.Hide):
+            if kind in (C.QEvent.Type.Show, C.QEvent.Type.Hide):
+                self._pressed_choice = None
                 animation = self._arrow_animation
                 animation.stop()
                 animation.setStartValue(self._arrow_angle)
-                animation.setEndValue(90.0 if event.type() == C.QEvent.Type.Show else 0.0)
+                animation.setEndValue(90.0 if kind == C.QEvent.Type.Show else 0.0)
                 animation.start()
+        if kind in (C.QEvent.Type.MouseButtonPress, C.QEvent.Type.MouseButtonRelease):
+            if getattr(self, '_popup', None) is not None and self._popup.isVisible():
+                view = self.view()
+                viewport = view.viewport()
+                if event.button() == C.Qt.MouseButton.LeftButton:
+                    if kind == C.QEvent.Type.MouseButtonPress and obj is viewport:
+                        self._keyboard_focus_ring = False
+                        index = view.indexAt(event.position().toPoint())
+                        self._pressed_choice = C.QPersistentModelIndex(index) if index.isValid() else None
+                    elif kind == C.QEvent.Type.MouseButtonRelease and self._pressed_choice is not None:
+                        pressed, self._pressed_choice = self._pressed_choice, None
+                        pos = viewport.mapFromGlobal(event.globalPosition().toPoint())
+                        if not viewport.rect().contains(pos) or view.indexAt(pos) != pressed:
+                            self.hidePopup()
+                            event.accept()
+                            return True
         return super().eventFilter(obj, event)
 
     def _set_arrow_angle(self, angle):
         self._arrow_angle = angle
         self.update()
+
+    def focusInEvent(self, event):
+        if event.reason() != C.Qt.FocusReason.PopupFocusReason:
+            self._keyboard_focus_ring = event.reason() in (
+                C.Qt.FocusReason.TabFocusReason, C.Qt.FocusReason.BacktabFocusReason,
+                C.Qt.FocusReason.ShortcutFocusReason,
+            )
+        super().focusInEvent(event)
+
+    def mousePressEvent(self, event):
+        self._keyboard_focus_ring = False
+        self.update()
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event):
+        self._keyboard_focus_ring = True
+        self.update()
+        super().keyPressEvent(event)
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -781,6 +821,11 @@ class DetailCombo(W.QComboBox):
         )
         painter = G.QPainter(self)
         glass.draw_chevron(painter, C.QRectF(arrow).center(), self._arrow_angle, self.isEnabled())
+        if self.property('inlineVideo') and self._keyboard_focus_ring and self.hasFocus() and not self._popup.isVisible():
+            painter.setRenderHint(G.QPainter.RenderHint.Antialiasing)
+            painter.setPen(G.QPen(G.QColor('#9b74e8' if glass.is_light() else '#ad76f1'), 1))
+            painter.setBrush(C.Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(C.QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 9, 9)
         painter.end()
 
     def wheelEvent(self, event):
@@ -2148,7 +2193,7 @@ class ThumbnailDecoder(C.QObject):
 
 
 class TrimJobBus(C.QObject):
-    finished = C.Signal(bool, str, str, str)  # success, output path, error text, pending replacement
+    finished = C.Signal(bool, str, str, str, str)  # success, output, error, temporary file, original
 
 
 def warning_pixmap(size=24, device_pixel_ratio=1.0):
@@ -2500,10 +2545,10 @@ class Library(glass.GlassWindow):
         root = W.QVBoxLayout(self)
         root.setContentsMargins(15, 6, 15, 15)
         root.setSpacing(12)
-        self.caption = glass.WindowCaption(self)
+        self.caption = glass.WindowCaption(self, outer_margins=root.contentsMargins())
         root.addWidget(self.caption)
 
-        header_card = glass.GlassFrame('feature')
+        header_card = glass.GlassFrame('libraryHeader')
         header_card.setObjectName('libraryHeader')
         header_row = W.QHBoxLayout(header_card)
         header_row.setContentsMargins(16, 11, 16, 11)
@@ -2738,19 +2783,19 @@ class Library(glass.GlassWindow):
         trim_layout.addLayout(row)
         self.save_button = W.QPushButton('Сохранить')
         self.save_button.setProperty('accent', True)
-        self.save_button.setToolTip('Применить обрезку к текущему файлу, сохранив его имя')
+        self.save_button.setToolTip('Сохранить обрезку текущего файла и применить имя из поля «Имя»')
         self.save_button.clicked.connect(lambda: self.trim_clip(replace_original=True))
-        row.addWidget(self.save_button)
+        row.addWidget(self.save_button, 1)
         self.copy_button = W.QPushButton('Сохранить как новое')
         self.copy_button.setToolTip('Создать копию с выбранной длиной, областью кадра и именем')
         self.copy_button.clicked.connect(self.trim_clip)
-        row.addWidget(self.copy_button)
+        row.addWidget(self.copy_button, 1)
         self.rename_button = W.QPushButton('Переименовать')
         self.rename_button.clicked.connect(self.rename)
-        row.addWidget(self.rename_button)
+        row.addWidget(self.rename_button, 1)
         self.delete_button = W.QPushButton('Удалить')
         self.delete_button.clicked.connect(self._delete_current)
-        row.addWidget(self.delete_button)
+        row.addWidget(self.delete_button, 1)
         for button in (self.save_button, self.copy_button, self.rename_button, self.delete_button):
             button.setProperty('libraryAction', True)
 
@@ -2896,7 +2941,7 @@ class Library(glass.GlassWindow):
         self._last_applied_seek_position = -1
         self._apply_pending_seek()
         if self._resume_after_seek:
-            self.player.play()
+            self.play()
         else:
             self._show_frame_preview()
         self._resume_after_seek = False
@@ -2925,7 +2970,7 @@ class Library(glass.GlassWindow):
         self._last_applied_seek_position = -1
         self._apply_pending_seek()
         if self._resume_after_seek:
-            self.player.play()
+            self.play()
         else:
             self._show_frame_preview()
         self._resume_after_seek = False
@@ -3913,9 +3958,16 @@ class Library(glass.GlassWindow):
     def _position_changed(self, pos):
         if self.path is None or self._priming_first_frame or self.seek.isSliderDown():
             return
+        dur = max(0, self.player.duration())
+        _, end = self.seek.values()
+        if 0 < end < dur and pos >= end and self.player.playbackState() == self.player.PlaybackState.PlayingState:
+            self.player.pause()
+            pos = end
+            self._pending_seek_position = end
+            self._last_applied_seek_position = -1
+            self._apply_pending_seek()
         with C.QSignalBlocker(self.seek):
             self.seek.setValue(pos)
-        dur = max(0, self.player.duration())
         self.time_label.setText(f'{pos/1000:.1f} / {dur/1000:.1f} сек')
 
     def _reserve_time_label(self, duration_ms):
@@ -3960,10 +4012,12 @@ class Library(glass.GlassWindow):
         self.player.setAudioOutput(self.audio)
         duration = max(0, self.player.duration())
         pos = self.seek.value()
+        start, end = self.seek.values()
         # Replay from the selected trim start, not the original file start.
         if (self.player.mediaStatus() == self.player.MediaStatus.EndOfMedia
-                or (duration > 0 and self.player.position() >= duration - 80)):
-            pos = self.seek.values()[0]
+                or (0 < end < duration and pos >= end)
+                or (end == duration > 0 and self.player.position() >= duration - 80)):
+            pos = start
             self._pending_seek_position = pos
             self._last_applied_seek_position = -1
             with C.QSignalBlocker(self.seek):
@@ -3997,17 +4051,28 @@ class Library(glass.GlassWindow):
         except OSError as e:
             show_warning(self, 'ClipTool', str(e))
 
-    def _trim_job_finished(self, success, output_path, error_text, pending_replacement):
+    def _trim_job_finished(self, success, output_path, error_text, pending_replacement, original_path):
         """Release the Windows media handle before replacing the original."""
         if pending_replacement:
             tmp = Path(pending_replacement)
             out = Path(output_path)
-            selected = self.path == out
+            src = Path(original_path)
+            selected = self.path == src
+            self._stop_prefetch()
             if selected:
                 self.player.stop()
                 self._media_source.close()
             try:
-                os.replace(tmp, out)
+                if src == out:
+                    os.replace(tmp, out)
+                else:
+                    # Windows rename leaves an existing destination intact.
+                    tmp.rename(out)
+                    try:
+                        src.unlink()
+                    except OSError:
+                        out.unlink()
+                        raise
             except OSError as exc:
                 success = False
                 error_text = f'Не удалось заменить исходный файл: {exc}'
@@ -4087,19 +4152,19 @@ class Library(glass.GlassWindow):
             )
             return
 
-        if replace_original:
-            out = src
-        elif name_changed:
+        if name_changed:
             out = src.with_name(safe_typed + '.mp4')
-            if out.resolve() == src.resolve():
+            if not replace_original and out.resolve() == src.resolve():
                 show_warning(self, 'Обрезка клипа', 'Укажите другое имя для копии.')
                 return
-            if out.exists():
+            if out != src and out.exists():
                 show_warning(
                     self, 'Обрезка клипа',
                     'Файл с таким именем уже существует. Введите другое имя.'
                 )
                 return
+        elif replace_original:
+            out = src
         else:
             out = src.with_name(src.stem + '_обрезан.mp4')
             index = 2
@@ -4182,7 +4247,7 @@ class Library(glass.GlassWindow):
                     except OSError:
                         pass
                 self._trim_job_bus.finished.emit(
-                    success, str(out) if success else '', error, pending_replacement
+                    success, str(out) if success else '', error, pending_replacement, str(src)
                 )
 
         threading.Thread(target=work, name='ClipTool-trim', daemon=True).start()
@@ -5303,9 +5368,9 @@ class Main(glass.GlassWindow):
         content_layout.setContentsMargins(0, 0, 0, 0)
         content_layout.setSpacing(0)
         root.addWidget(content, 1)
-        self.caption = glass.WindowCaption(self)
+        self.caption = glass.WindowCaption(self, outer_margins=root.contentsMargins())
         content_layout.addWidget(self.caption)
-        content_layout.addSpacing(30)
+        content_layout.addSpacing(26)
 
         pages = W.QWidget()
         pages.setObjectName('settingsPage')
@@ -5405,16 +5470,12 @@ class Main(glass.GlassWindow):
                 if button.maximumHeight() == 16777215:
                     button.setFixedHeight(SETTINGS_CONTROL_HEIGHT)
             scroll = SettingsScrollArea(blur=index != 0)
+            scroll.setObjectName('settingsScroll')
             scroll.setFrameShape(W.QFrame.Shape.NoFrame)
             scroll.setHorizontalScrollBarPolicy(C.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            scroll.setVerticalScrollBarPolicy(C.Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
             scroll.setWidgetResizable(True)
             scroll.viewport().setAutoFillBackground(False)
-            if index == 0:
-                scroll.setObjectName('replaySettings')
-                scroll.setVerticalScrollBarPolicy(C.Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
-            else:
-                scroll.setViewportMargins(0, 0, scrollbar_lane, 0)
-                scroll.setVerticalScrollBarPolicy(C.Qt.ScrollBarPolicy.ScrollBarAsNeeded)
             scroll.setWidget(inner)
             page_layout.addWidget(scroll)
             self.nav_stack.addWidget(page)
@@ -5541,6 +5602,8 @@ class Main(glass.GlassWindow):
                 mode = self.cfg.get(key.replace('height', 'monitor_mode')) or self.cfg['monitor_mode']
                 options = core.capture_height_options(mode)
             c = NumberChoice(key, self.cfg.get(key, lo), lo, hi, options=options, show_units=inline)
+            if inline:
+                c.setProperty('inlineVideo', True)
             c.setMinimumWidth(0)
             c.setSizePolicy(W.QSizePolicy.Policy.Expanding, W.QSizePolicy.Policy.Fixed)
             c.committed.connect(lambda x: self.change({key: x}))
@@ -5632,7 +5695,7 @@ class Main(glass.GlassWindow):
         box = W.QGroupBox()
         box.setProperty('settingsRows', True)
         form = AlignedFormLayout(box, label_width=148)
-        form.setContentsMargins(8, 0, 8, 0)
+        form.setContentsMargins(8, 1, 8, 1)
         form.setVerticalSpacing(2)
         layout.addWidget(box)
         return form
@@ -6605,6 +6668,7 @@ class Main(glass.GlassWindow):
         elif k == 'update':
             silent = getattr(self, '_update_silent', False)
             if not v:
+                self._update_busy = False
                 if hasattr(self, 'update_result') and not silent:
                     # обычный цвет текста темы (без зелёного), через 5 секунд надпись исчезает
                     msg = 'Установлена последняя версия'
@@ -6623,10 +6687,18 @@ class Main(glass.GlassWindow):
                 if hasattr(self, 'update_result'):
                     self.update_result.setStyleSheet('color:#c4b5fd; font-size:15px; padding:4px 8px;')
                     self.update_result.setText('Доступно обновление: ' + str(v.get('version', '')))
-                dialog = ClipDialog(self, 'Доступно обновление',
+                owner = self.library if self.library and self.library.isVisible() else None
+                if owner is None and self.isVisible():
+                    owner = self
+                dialog = ClipDialog(owner, 'Доступно обновление',
                                     f'Установить ClipTool {v["version"]}? После установки программа откроется снова.',
                                     confirm='Установить')
-                if dialog.exec() == W.QDialog.DialogCode.Accepted:
+                if owner is None:
+                    dialog.setWindowFlag(C.Qt.WindowType.WindowStaysOnTopHint)
+                    dialog.setWindowIcon(W.QApplication.windowIcon())
+                accepted = dialog.exec() == W.QDialog.DialogCode.Accepted
+                self._update_busy = False
+                if accepted:
                     self.start_update(v)
         elif k == 'update_failed':
             self._update_busy = False
@@ -6700,7 +6772,6 @@ class Main(glass.GlassWindow):
             except Exception as e:
                 self.bus.event.emit('update_failed', str(e))
                 return
-            self._update_busy = False
             self.bus.event.emit('update', info)
         threading.Thread(target=work, daemon=True).start()
 
@@ -7118,7 +7189,7 @@ def main(startup_splash=None):
         w.show()
         C.QTimer.singleShot(0, finish_splash)
     if cfg.get('auto_update_check', True):
-        C.QTimer.singleShot(8000, lambda: w.update_check(silent=True))
+        C.QTimer.singleShot(1200, w, lambda: w.update_check(silent=True))
     app.exec()
 
 
