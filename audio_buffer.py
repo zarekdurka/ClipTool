@@ -39,6 +39,8 @@ class _Spool:
             return
         try:
             with self.lock:
+                if self.f is None:
+                    return
                 self.f.write(pcm)
                 self.ts.append(t0)
                 self.pos.append(self.frames)
@@ -53,7 +55,7 @@ class _Spool:
                 try:
                     self.f.close()
                 except OSError:
-                    pass
+                    self.failed = True
                 self.f = None
 
     def read(self, start, n):
@@ -151,7 +153,7 @@ class _Source:
     def render(self, start, end):
         import numpy as np
 
-        n = max(int((end - start) * self.rate), 0)
+        n = max(round((end - start) * self.rate), 0)
         out = np.zeros((n, self.channels), dtype=np.int16)
         with self.lock:
             items = list(self.chunks)
@@ -213,6 +215,7 @@ class AudioBuffer:
         self.mic = _Source("mic", keep_seconds)
         self.has_system = False
         self.has_mic = False
+        self.fallback = set()
         self._mute = []  # окна (с, по) в секундах, где системный звук вырезается из клипов
 
     def _open(self, src, dev):
@@ -254,12 +257,14 @@ class AudioBuffer:
         """mic_name/speaker_name - конкретное устройство по имени (как в Windows),
         либо None/"" - тогда берётся то, что в системе стоит по умолчанию, как и
         раньше. Если сохранённое устройство отключили (наушники вынули и т.п.),
-        молча откатываемся на умолчание, а не падаем."""
+        используем устройство по умолчанию и сообщаем о замене."""
         self.p = pyaudio.PyAudio()
         wasapi = self.p.get_host_api_info_by_type(pyaudio.paWASAPI)
         try:  # системный звук (то, что играет в колонках/наушниках)
             spk = self._find_device(wasapi, speaker_name, want_input=False)
             if spk is None:
+                if speaker_name:
+                    self.fallback.add("system")
                 spk = self.p.get_device_info_by_index(wasapi["defaultOutputDevice"])
             if not spk.get("isLoopbackDevice"):
                 for lb in self.p.get_loopback_device_info_generator():
@@ -273,6 +278,8 @@ class AudioBuffer:
         try:  # микрофон
             mic = self._find_device(wasapi, mic_name, want_input=True)
             if mic is None:
+                if mic_name:
+                    self.fallback.add("mic")
                 mic = self.p.get_device_info_by_index(wasapi["defaultInputDevice"])
             self._open(self.mic, mic)
             self.has_mic = True
@@ -311,6 +318,35 @@ class AudioBuffer:
         return arr
 
     # ---- запись на диск для полной записи экрана ----
+    def wav_bytes(self, seconds):
+        return int(seconds * 2 * sum(src.rate * src.channels for src in (self.mic, self.system)
+                                     if getattr(self, "has_" + src.name)))
+
+    def warning(self, cfg, spools=None):
+        missing, changed = [], []
+        for src, label in ((self.mic, "микрофон"), (self.system, "звук системы")):
+            if not cfg.get(src.name + "_volume", 100):
+                continue
+            available = getattr(self, "has_" + src.name)
+            if spools is not None:
+                sp = spools.get(src.name)
+                # WASAPI loopback may receive no packets on a quiet desktop.
+                available = sp is not None and not sp.failed and (src is self.system or sp.frames > 0)
+            elif available and src.stream is not None:
+                try:
+                    available = src.stream.is_active()
+                except (OSError, ValueError, RuntimeError):
+                    available = False
+            if not available:
+                missing.append(label)
+            elif src.name in self.fallback:
+                changed.append(label)
+        if missing:
+            return "Возможна потеря звука: " + ", ".join(missing)
+        if changed:
+            return "Устройство по умолчанию: " + ", ".join(changed)
+        return ""
+
     def start_spool(self, folder):
         """Начинает писать звук на диск. Возвращает {"system": _Spool, "mic": _Spool}."""
         spools = {}
@@ -334,7 +370,7 @@ class AudioBuffer:
 
     def _write_wav_from_spool(self, name, spool, path, start, end, block_seconds=20):
         """Отрезок [start, end] из диска в wav кусками, чтобы не держать час звука в памяти."""
-        total = max(int((end - start) * spool.rate), 0)
+        total = max(round((end - start) * spool.rate), 0)
         block = int(block_seconds * spool.rate)
         with wave.open(path, "wb") as w:
             w.setnchannels(spool.channels)
@@ -419,9 +455,11 @@ class AudioBuffer:
         else:
             ins = "".join(f"[a{i}]" for i in range(1, len(tracks) + 1))
             parts.append(f"{ins}amix=inputs={len(tracks)}:normalize=0[aout]")
+        # WAV tracks already cover the requested interval. -shortest can discard
+        # the last video packet when the audio ends a fraction of a frame earlier.
         cmd += ["-filter_complex", ";".join(parts),
                 "-map", "0:v", "-map", "[aout]",
-                "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-shortest"]
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "160k"]
         if faststart:
             cmd += ["-movflags", "+faststart"]
         cmd += [video_out]

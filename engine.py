@@ -166,6 +166,8 @@ class Engine:
         self.start_audio()
         self.rec = core.Recorder(self.cfg, self.ffmpeg, self.audio)
         self.rec.start_ffmpeg()
+        if self.rec.stop_flag:
+            return
         self.keeper = threading.Thread(target=self.rec.keeper, daemon=True)
         self.keeper.start()
 

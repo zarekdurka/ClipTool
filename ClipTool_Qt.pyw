@@ -3343,10 +3343,22 @@ class Library(glass.GlassWindow):
             else:
                 self._clipboard.clear()
 
-    def _name_prompt(self, title, prompt, default, action):
+    @staticmethod
+    def _video_stem(text):
+        name = text.strip()
+        if name.lower().endswith('.mp4'):
+            name = name[:-4].strip()
+        if not name or name.endswith('.') or os.path.isreserved(name) or any(
+                char in name for char in '<>:"/\\|?*'):
+            return None
+        return name
+
+    def _name_prompt(self, title, prompt, default, action, *, folder):
         dialog = ClipDialog(self, title, prompt, confirm=action, input_text=default)
         while dialog.exec() == W.QDialog.DialogCode.Accepted:
             name = dialog.input.text().strip()
+            if not folder:
+                name = self._video_stem(name)
             if name and name not in ('.', '..') and not os.path.isreserved(name) and not any(
                     char in name for char in '<>:"/\\|?*'):
                 return name
@@ -3357,7 +3369,7 @@ class Library(glass.GlassWindow):
         if self._trim_in_progress:
             return
         name = self._name_prompt('Переименование', 'Введите новое имя.',
-                                 path.name if folder else path.stem, 'Переименовать')
+                                 path.name if folder else path.stem, 'Переименовать', folder=folder)
         if name is None:
             return
         target = path.with_name(name if folder else name + path.suffix)
@@ -4032,12 +4044,15 @@ class Library(glass.GlassWindow):
         self.player.play()
 
     def rename(self):
-        if not self.path:
+        if not self.path or self._trim_in_progress:
             return
-        out = self.path.with_name(core.safe_name(self.name.text()) + '.mp4')
-        if out == self.path:
+        stem = self._video_stem(self.name.text())
+        if not stem:
+            return show_warning(self, 'Переименование', 'Введите допустимое имя файла Windows.')
+        out = self.path.with_name(stem + self.path.suffix)
+        if out.name == self.path.name:
             return
-        if out.exists():
+        if out != self.path and out.exists():
             return show_warning(self, 'ClipTool', 'Файл уже существует')
         self.player.stop()
         self._media_source.close()
@@ -4050,6 +4065,7 @@ class Library(glass.GlassWindow):
                 pass
             self.load_files(self.folders.currentItem())
         except OSError as e:
+            self.select(self.files.currentItem())
             show_warning(self, 'ClipTool', str(e))
 
     def _trim_job_finished(self, success, output_path, error_text, pending_replacement, original_path):
@@ -4135,9 +4151,9 @@ class Library(glass.GlassWindow):
 
         crop_values = self.crop_overlay.crop_pixels() if crop_active else None
         typed = self.name.text().strip()
-        if typed.lower().endswith('.mp4'):
-            typed = typed[:-4].strip()
-        safe_typed = core.safe_name(typed) if typed else ''
+        safe_typed = self._video_stem(typed) if typed else ''
+        if safe_typed is None:
+            return show_warning(self, 'Обрезка клипа', 'Введите допустимое имя файла Windows.')
         name_changed = bool(safe_typed and safe_typed != src.stem)
         has_edit = time_changed or crop_active
         if replace_original and not has_edit:
@@ -4182,6 +4198,7 @@ class Library(glass.GlassWindow):
         # Create a unique temporary MP4 beside the destination. This keeps the final
         # rename atomic and prevents two rapid clicks from writing to the same temp file.
         try:
+            core.require_space(out.parent)
             fd, tmp_name = tempfile.mkstemp(prefix=f'.{out.stem}_cliptool_', suffix='.tmp', dir=str(out.parent))
             os.close(fd)
             tmp = Path(tmp_name)
@@ -5397,11 +5414,11 @@ class Main(glass.GlassWindow):
             indicator_id = self.replay_indicator.monitor_identity(cfg.get('indicator_monitor', '0'))
             if indicator_id:
                 cfg['indicator_monitor_id'] = indicator_id
-                try:
-                    self.persist()
-                except OSError:
-                    pass
+                self.persist()
         self._clip_busy = False
+        self._reported_capture_error = None
+        self._update_busy = self._update_silent = self._update_downloading = False
+        self._update_attempts = 0
         self._clip_flash_until = 0.0
         self._last_record_state = rec.IDLE
         self.hk = {}
@@ -5761,6 +5778,8 @@ class Main(glass.GlassWindow):
         slider.setRange(lo, hi)
         slider.setValue(int(self.cfg.get(key, lo)))
         slider.valueChanged.connect(lambda n, v=val: v.setText(f'{n}%'))
+        slider.valueChanged.connect(lambda n: self.change({key: n})
+                                    if not slider.isSliderDown() and self.cfg.get(key) != n else None)
         slider.sliderReleased.connect(lambda s=slider, k=key: self.change({k: s.value()}))
         if compact_label_width is None:
             row = W.QVBoxLayout(box)
@@ -6169,7 +6188,16 @@ class Main(glass.GlassWindow):
         self.change({'save_sound_custom': ''})
 
     def persist(self):
-        core.write_config(self.cfg)
+        try:
+            core.write_config(self.cfg)
+        except OSError as exc:
+            if not getattr(self, '_config_write_failed', False):
+                self._config_write_failed = True
+                C.QTimer.singleShot(0, self, lambda text=str(exc):
+                                    self.show_tray_warning('Настройки не сохранены', text))
+            return False
+        self._config_write_failed = False
+        return True
 
     def change(self, values):
         if 'indicator_monitor' in values:
@@ -6215,6 +6243,11 @@ class Main(glass.GlassWindow):
                 if not str(folders.get('rec_dir') or '').strip():
                     rec.recordings_dir(folders).mkdir(parents=True, exist_ok=True)
         except OSError as e:
+            for key in ('save_dir', 'rec_dir'):
+                if key in values:
+                    old = '' if key == 'save_dir' and self.cfg.get('save_dir_pending') else self.cfg[key]
+                    with C.QSignalBlocker(self.fields[key]):
+                        self.fields[key].setText(str(old))
             return show_warning(self, 'ClipTool', f'Не удалось создать папку: {e}')
 
         self.cfg.update(values)
@@ -6336,7 +6369,7 @@ class Main(glass.GlassWindow):
         self.stop_hotkeys()
         values = self.cfg if values is None else values
         failed = []
-        callbacks = {'hotkey': self.save,
+        callbacks = {'hotkey': lambda: self.bus.event.emit('save_clip', time.time()),
                      'toggle_replay_hotkey': lambda: self.bus.event.emit('toggle_replay', None),
                      'rec_hotkey_start': lambda: self.bus.event.emit('start', None),
                      'rec_hotkey_stop': lambda: self.bus.event.emit('stop', None),
@@ -6345,6 +6378,9 @@ class Main(glass.GlassWindow):
             if not values.get(k):
                 continue
             try:
+                if any(hotkeys.conflicts(values[k], values[other]) for other in self.hk):
+                    failed.append(k)
+                    continue
                 h = Hotkey(values[k], fn)
                 if h.ok:
                     self.hk[k] = h
@@ -6431,11 +6467,11 @@ class Main(glass.GlassWindow):
         if key in self.register(proposed):
             return self.reject_hotkey(field, 'Клавиша занята другой программой или Windows.')
         self.cfg[key] = text
-        self.persist()
+        saved = self.persist()
         if key == 'hotkey':
             self._refresh_replay_card()
         field.load(text)
-        field.set_status('Клавиша сохранена' if text else 'Не назначена')
+        field.set_status(('Клавиша сохранена' if text else 'Не назначена') if saved else 'Не сохранено')
 
     def sound_log(self, text):
         print('[sound]', text, flush=True)
@@ -6457,10 +6493,11 @@ class Main(glass.GlassWindow):
         except Exception as exc:
             self.bus.event.emit('sound_error', str(exc))
 
-    def save(self):
+    def save(self, pressed_at=None):
         if self._clip_busy:
             return
-        pressed_at = time.time()
+        if pressed_at is None:
+            pressed_at = time.time()
         if self._restart_running or self._restart_timer.isActive():
             self.bus.event.emit('clip_result', ('Подождите, настройки применяются', False, True))
             return
@@ -6491,9 +6528,14 @@ class Main(glass.GlassWindow):
                     if sound:
                         self.play_save_sound(cfg, True)
                     output = recorder.save_clip(game, locked=True, return_path=True,
-                                                end_at=end_at)
+                                                end_at=end_at, settings=cfg)
                     ok = bool(output)
-                    self.bus.event.emit('clip_result', ('Клип сохранён' if ok else 'Клип не сохранён. Проверьте буфер и консоль.', ok, popup, output))
+                    text = 'Клип сохранён' if ok else 'Клип не сохранён. ' + (
+                        recorder.last_save_error or 'В буфере пока нет новых кадров.')
+                    warning = recorder.last_save_warning if ok else ''
+                    if warning:
+                        text = 'Клип сохранён. ' + warning
+                    self.bus.event.emit('clip_result', (text, ok, popup, output, warning))
                 except Exception as exc:
                     self.bus.event.emit('clip_result', ('Ошибка сохранения: ' + str(exc), False, True))
             threading.Thread(target=export, daemon=True).start()
@@ -6552,7 +6594,8 @@ class Main(glass.GlassWindow):
             if not buttons:
                 continue
             start, pause, stop = (buttons[key] for key in ('start', 'pause', 'stop'))
-            start.setEnabled(idle and not self._restart_running and not self._restart_timer.isActive())
+            start.setEnabled(idle and not self._clip_busy and not self._restart_running
+                             and not self._restart_timer.isActive())
             self._set_button_accent(start, idle)
             pause.setText('Продолжить' if state == rec.PAUSED else 'Пауза')
             pause.setEnabled(active and not finalizing)
@@ -6561,6 +6604,9 @@ class Main(glass.GlassWindow):
             self._set_button_accent(stop, active and not finalizing)
 
     def record_start(self):
+        if self._clip_busy or self.recorder.finalizing:
+            self.show_tray_warning('ClipTool', 'Дождитесь окончания сохранения.')
+            return
         if self._restart_running or self._restart_timer.isActive():
             self.record_toast.display('Подождите, настройки применяются', error=True, ms=2500)
             return
@@ -6573,6 +6619,8 @@ class Main(glass.GlassWindow):
             self.engine.start_audio()
             self.recorder.audio = self.engine.audio
             started = self.recorder.start(game)
+            if not started and self.recorder.start_error:
+                error += ': ' + self.recorder.start_error
         except Exception as exc:
             started = False
             error += f': {exc}'
@@ -6589,7 +6637,9 @@ class Main(glass.GlassWindow):
 
     def record_pause(self):
         if self.recorder.state != rec.IDLE:
-            self.recorder.toggle_pause()
+            if not self.recorder.toggle_pause():
+                reason = self.recorder.start_error or 'Не удалось продолжить запись.'
+                self.record_toast.display(reason, error=True, ms=5000)
         self.update_record_buttons()
 
     def _set_indicator_settings_enabled(self, locked):
@@ -6617,6 +6667,8 @@ class Main(glass.GlassWindow):
         label.setText(f'{size} px')
         self.cfg['indicator_size'] = size
         self.replay_indicator.set_size(size, animate=True)
+        if not self.fields['indicator_size'].isSliderDown():
+            self.persist()
 
     def _save_indicator_position(self, x, y, monitor):
         self.change({'indicator_corner': 'custom', 'indicator_custom_x': int(x),
@@ -6641,8 +6693,8 @@ class Main(glass.GlassWindow):
             key, title = 'off', 'ClipTool: мгновенный повтор выключен'
         else:
             capture = self.engine.capture_state()
-            key = 'off' if capture in ('error', 'stopped') else 'on'
-            caption = {'starting': 'готовлю буфер', 'restarting': 'восстанавливаю захват', 'error': 'ошибка захвата', 'stopped': 'захват остановлен'}.get(capture, f"повтор включён (последние {self.cfg.get('clip_seconds', 30)} с)")
+            key = 'on' if capture == 'recording' else 'off'
+            caption = {'starting': 'готовлю буфер', 'restarting': 'восстанавливаю захват', 'error': 'ошибка захвата', 'stopped': 'захват остановлен', 'off': 'захват выключен'}.get(capture, f"повтор включён (последние {self.cfg.get('clip_seconds', 30)} с)")
             title = 'ClipTool: ' + caption
         if key != self._tray_key:
             self.tray.setIcon(self._tray_icons[key])
@@ -6658,9 +6710,17 @@ class Main(glass.GlassWindow):
         if self.timer.interval() != interval:
             self.timer.setInterval(interval)
         self.refresh_tray()
-        # Overlay visibility follows the instant replay toggle, not capture health.
+        capture = self.engine.capture_state()
+        if capture == 'error' and self.engine.rec is not None:
+            message = self.engine.rec.capture_error or 'Не удалось запустить захват видео.'
+            if message != self._reported_capture_error:
+                self.show_tray_warning('Мгновенный повтор остановлен', message)
+                self._reported_capture_error = message
+        else:
+            self._reported_capture_error = None
         self.replay_indicator.set_state(
-            bool(self.cfg.get('replay_enabled', True)),
+            self.cfg.get('replay_enabled', True) and capture == 'recording'
+            and self.recorder.state == rec.IDLE and not self._restart_running,
             bool(self.cfg.get('show_replay_indicator', True)),
             self.cfg)
         if not window_visible:
@@ -6678,7 +6738,11 @@ class Main(glass.GlassWindow):
             self.status.setText('Мгновенный повтор: ' + st + ' · ' + self.engine.audio_status)
 
     def handle_event(self, k, v):
-        if k == 'toggle_replay':
+        if self.quitting:
+            return
+        if k == 'save_clip':
+            self.save(v)
+        elif k == 'toggle_replay':
             self.change({'replay_enabled': not bool(self.cfg.get('replay_enabled', True))})
         elif k == 'start':
             self.record_start()
@@ -6699,6 +6763,7 @@ class Main(glass.GlassWindow):
             popup = self.cfg.get('save_notify', 'both') in ('popup', 'both')
             text = None
             if state == rec.RECORDING:
+                self.replay_indicator.set_state(False, self.cfg.get('show_replay_indicator', True), self.cfg)
                 text = 'Запись продолжена' if previous == rec.PAUSED else 'Запись началась'
             elif state == rec.PAUSED:
                 # На паузе окошко не показываем; убираем то, что могло ещё висеть
@@ -6710,10 +6775,15 @@ class Main(glass.GlassWindow):
                 text = 'Запись сохранена'
             elif info.get('error'):
                 text = 'Запись не сохранилась: ' + str(info['error'])
+            if info.get('recovery'):
+                self.show_tray_warning('Исходные файлы записи сохранены', info['recovery'])
+            if text and info.get('warning'):
+                text += ' ' + info['warning']
             if text:
                 self.status.setText(text)
-                if popup or info.get('error'):
-                    self.record_toast.display(text, error=bool(info.get('error')), ms=6000 if info.get('error') else 3000)
+                alert = bool(info.get('error') or info.get('warning'))
+                if popup or alert:
+                    self.record_toast.display(text, error=alert, ms=6000 if alert else 3000)
                 else:
                     self.record_toast.hide()
             self.refresh_tray()
@@ -6731,6 +6801,7 @@ class Main(glass.GlassWindow):
             self.refresh_tray()
         elif k == 'clip_started':
             self._clip_busy = True
+            self.update_record_buttons()
             self._clip_flash_until = 0.0
             if v:
                 self.clip_toast.display('Сохраняю клип…', ms=None)
@@ -6738,11 +6809,13 @@ class Main(glass.GlassWindow):
         elif k == 'clip_result':
             text, ok, popup, *outputs = v
             self._clip_busy = False
+            self.update_record_buttons()
             self._clip_flash_until = time.monotonic() + 2.0 if ok else 0.0
             self.refresh_tray()
             self.status.setText(text)
-            if popup or not ok:
-                self.clip_toast.display(text, error=not ok, ms=3000 if ok else 5000)
+            alert = not ok or bool(len(outputs) > 1 and outputs[1])
+            if popup or alert:
+                self.clip_toast.display(text, error=alert, ms=5000 if alert else 3000)
             else:
                 self.clip_toast.hide()
             if ok and outputs and self.cfg.get('save_dir_pending'):
@@ -6765,6 +6838,9 @@ class Main(glass.GlassWindow):
                 self.library.load_files(self.library.folders.currentItem())
         elif k == 'update':
             silent = getattr(self, '_update_silent', False)
+            if silent and not self.cfg.get('auto_update_check', True):
+                self._update_busy = False
+                return
             if not v:
                 self._update_busy = False
                 if hasattr(self, 'update_result') and not silent:
@@ -6800,6 +6876,10 @@ class Main(glass.GlassWindow):
                     self.start_update(v)
         elif k == 'update_failed':
             self._update_busy = False
+            if (self._update_silent and not self._update_downloading and
+                    self._update_attempts == 1 and self.cfg.get('auto_update_check', True)):
+                # Windows can start ClipTool before a network connection is ready.
+                C.QTimer.singleShot(30000, self, lambda: self._startup_check(1))
             if hasattr(self, 'update_button'):
                 self.update_button.setEnabled(True)
             if hasattr(self, 'update_result'):
@@ -6840,9 +6920,22 @@ class Main(glass.GlassWindow):
     def show_tray_warning(self, title, text):
         self.tray.showMessage(title, text, G.QIcon(warning_pixmap(size=48)))
 
+    def _exit_blocker(self):
+        if self.library is not None and self.library._trim_in_progress:
+            return 'Дождитесь окончания обрезки видео.'
+        if self.recorder.state != rec.IDLE or self.recorder.finalizing:
+            return 'Сначала завершите запись и дождитесь сохранения.'
+        if self._clip_busy:
+            return 'Дождитесь сохранения клипа.'
+        if self._restart_running:
+            return 'Дождитесь применения настроек.'
+        return ''
+
     def run_installer(self, path):
-        if self.recorder.state != rec.IDLE or self.recorder.finalizing or self._clip_busy:
-            self.bus.event.emit('update_failed', 'идёт запись или сохранение, обновите после них')
+        blocked = self._exit_blocker()
+        if blocked:
+            self.bus.event.emit('update_failed', blocked)
+            self.show_tray_warning('Установка отложена', blocked + ' Затем повторите проверку.')
             return
         try:
             updater.install(path)
@@ -6854,9 +6947,18 @@ class Main(glass.GlassWindow):
         t.start()
         self.quit()
 
+    def _startup_check(self, expected_attempts=0):
+        if self._update_attempts == expected_attempts:
+            self.update_check(silent=True)
+
     def update_check(self, silent=False):
-        if getattr(self, '_update_busy', False):
+        if self.quitting or (silent and not self.cfg.get('auto_update_check', True)):
             return
+        if getattr(self, '_update_busy', False):
+            if not silent and not self._update_downloading:
+                self._update_silent = False
+            return
+        self._update_attempts += 1
         self._update_busy = True
         self._update_silent = silent
         self._update_downloading = False
@@ -6874,10 +6976,12 @@ class Main(glass.GlassWindow):
         threading.Thread(target=work, daemon=True).start()
 
     def start_update(self, info):
-        if self.recorder.state != rec.IDLE or self.recorder.finalizing or self._clip_busy:
+        blocked = self._exit_blocker()
+        if blocked:
+            self.show_tray_warning('Установка отложена', blocked + ' Затем повторите проверку.')
             if hasattr(self, 'update_result'):
                 self.update_result.setStyleSheet('color:#f5c16c; font-size:15px; padding:4px 8px;')
-                self.update_result.setText('Сначала завершите запись и сохранение клипа, потом обновляйте')
+                self.update_result.setText(blocked)
             return
         self._update_busy = True
         self._update_downloading = True
@@ -7126,9 +7230,12 @@ class Main(glass.GlassWindow):
             e.ignore()
 
     def quit(self):
-        if self.recorder.state != rec.IDLE or self.recorder.finalizing:
-            return show_warning(self, 'ClipTool', 'Сначала завершите запись и дождитесь сохранения')
+        blocked = self._exit_blocker()
+        if blocked:
+            owner = self.library if self.library is not None and self.library.isVisible() else self
+            return show_warning(owner, 'ClipTool', blocked)
         self.quitting = True
+        self._restart_timer.stop()
         self.hotkey_timer.stop()
         self.theme_timer.stop()
         self.stop_hotkeys()
@@ -7287,7 +7394,7 @@ def main(startup_splash=None):
         w.show()
         C.QTimer.singleShot(0, finish_splash)
     if cfg.get('auto_update_check', True):
-        C.QTimer.singleShot(1200, w, lambda: w.update_check(silent=True))
+        C.QTimer.singleShot(1200, w, w._startup_check)
     app.exec()
 
 
