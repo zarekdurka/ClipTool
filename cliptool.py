@@ -97,6 +97,7 @@ DEFAULTS = {
     # громкость в процентах: 100 как есть, 50 тише, 150 громче
     "mic_volume": 100,
     "system_volume": 100,
+    "separate_audio_tracks": False,
     # "" = использовать то, что в Windows стоит по умолчанию
     "mic_device": "",
     "speaker_device": "",
@@ -1033,6 +1034,41 @@ def build_gpu_capture_cmd(ffmpeg, c, enc_name, enc_args, output_args):
     return None, None
 
 
+def _read_capture_progress(proc):
+    """Drain FFmpeg's status pipe even when the diagnostics window is closed."""
+    report = {}
+    try:
+        with proc.stdout as pipe:
+            for raw in pipe:
+                key, _, value = raw.decode("ascii", "ignore").strip().partition("=")
+                if key == "progress":
+                    # Replace the snapshot as one object. No history or log on disk.
+                    proc.capture_report = (time.monotonic(), report)
+                    report = {}
+                elif key in ("fps", "frame", "dup_frames", "drop_frames"):
+                    report[key] = value
+    except (OSError, ValueError):
+        pass
+
+
+def launch_capture(cmd, log, cfg):
+    """One bounded progress snapshot per second from the actual capture process."""
+    proc = subprocess.Popen(
+        [cmd[0], "-stats_period", "1", "-progress", "pipe:1", "-nostats", *cmd[1:]],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, creationflags=capture_flags(cfg))
+    try:
+        threading.Thread(target=_read_capture_progress, args=(proc,), daemon=True).start()
+    except RuntimeError:
+        # Never leave a running encoder blocked on a pipe without a reader.
+        proc.kill()
+        proc.wait()
+        proc.stdout.close()
+        proc.stdin.close()
+        return subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=log, stderr=log,
+                                creationflags=capture_flags(cfg))
+    return proc
+
+
 def capture_log_line(cmd, gpu_path):
     encoder = cmd[cmd.index("-c:v") + 1]
     if gpu_path is not None:
@@ -1184,9 +1220,7 @@ class Recorder:
                     log.write(f"\n--- {datetime.now():%H:%M:%S} {diagnostic} ---\n")
                     log.flush()
                     try:
-                        self.proc = subprocess.Popen(
-                            cmd, stdin=subprocess.PIPE, stdout=log, stderr=log,
-                            creationflags=capture_flags(self.cfg))
+                        self.proc = launch_capture(cmd, log, self.cfg)
                     except OSError as exc:
                         if self.gpu_path is None:
                             raise
@@ -1396,7 +1430,7 @@ class Recorder:
                 str(silent), str(out), end_ts - dur, end_ts, ffmpeg=self.ffmpeg,
                 mic_volume=cfg["mic_volume"] / 100,
                 system_volume=cfg["system_volume"] / 100,
-                offset_ms=-cfg["audio_offset_ms"])
+                offset_ms=-cfg["audio_offset_ms"], separate=cfg.get("separate_audio_tracks", False))
         except Exception as e:
             print(f"[!] звук не приклеился ({e}), сохраняю без звука")
             self.last_save_warning = "Не удалось добавить звук."
@@ -1524,7 +1558,8 @@ class Recorder:
                     print(f"[!] не удалось склеить клип: {result.stderr.strip()}")
                     return False
                 if has_audio:
-                    require_space(out_dir, silent.stat().st_size + int(length * 21000))
+                    channels = 3 if cfg.get("separate_audio_tracks") else 1
+                    require_space(out_dir, silent.stat().st_size + int(length * 21000 * channels))
                     self.add_audio(silent, pending, end_at, length, cfg)
                 out = publish_video(pending, out)
             finally:

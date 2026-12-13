@@ -2306,7 +2306,8 @@ class DialogButton(W.QPushButton):
 
 
 class ClipDialog(W.QDialog):
-    def __init__(self, parent, title, text, *, detail='', confirm='', danger=False, input_text=None):
+    def __init__(self, parent, title, text, *, detail='', confirm='', danger=False, input_text=None,
+                 cancel_text='Отмена', discard=False):
         super().__init__(parent, C.Qt.WindowType.Dialog | C.Qt.WindowType.FramelessWindowHint)
         self.setWindowTitle(title)
         self.setAttribute(C.Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -2351,7 +2352,7 @@ class ClipDialog(W.QDialog):
         scroll.setWidget(body)
         layout.addWidget(scroll)
         screen = parent.screen() if parent is not None else G.QGuiApplication.primaryScreen()
-        width = min(480, screen.availableGeometry().width() - 24)
+        width = min(524 if discard else 480, screen.availableGeometry().width() - 24)
         self.setFixedWidth(width)
         body.ensurePolished()
         max_body_height = min(210, screen.availableGeometry().height() // 3)
@@ -2377,12 +2378,16 @@ class ClipDialog(W.QDialog):
             layout.addWidget(name)
         buttons = W.QHBoxLayout()
         buttons.setSpacing(9)
+        if discard:
+            remove = DialogButton('Удалить')
+            remove.clicked.connect(lambda: self.done(2))
+            buttons.addWidget(remove)
         buttons.addStretch(1)
         primary = DialogButton(confirm or 'Понятно', role='danger' if danger else 'primary')
         primary.clicked.connect(self.accept)
         default = primary
         if confirm:
-            cancel = DialogButton('Отмена')
+            cancel = DialogButton(cancel_text)
             cancel.clicked.connect(self.reject)
             buttons.addWidget(cancel)
             default = cancel
@@ -5475,6 +5480,147 @@ class LibraryButton(W.QPushButton):
         painter.end()
 
 
+def diagnostic_rows(owner, geometry=None):
+    recorder = owner.recorder
+    full = recorder.state != rec.IDLE
+    source = recorder if full else owner.engine.rec
+    if full:
+        state = 'Запись на паузе' if recorder.state == rec.PAUSED else 'Запись экрана'
+    else:
+        state = {'off': 'Захват выключен', 'starting': 'Подготовка повтора',
+                 'recording': 'Мгновенный повтор', 'restarting': 'Перезапуск повтора',
+                 'error': 'Ошибка захвата'}.get(owner.engine.capture_state(), 'Ожидание')
+    proc = getattr(source, 'proc', None)
+    live = proc is not None and proc.poll() is None
+    cmd = proc.args if live else []
+    cfg = rec.capture_settings(owner.cfg) if full else owner.cfg
+    encoder = cmd[cmd.index('-c:v') + 1] if '-c:v' in cmd else '—'
+    fps = cmd[cmd.index('-r') + 1] if '-r' in cmd else str(cfg['fps'])
+    br = cmd[cmd.index('-b:v') + 1].rstrip('k') if '-b:v' in cmd else str(cfg['bitrate_kbps'])
+    stamp, report = getattr(proc, 'capture_report', (0, {})) if live else (0, {})
+    current = drops = duplicates = '—'
+    if live:
+        current = 'Замер…' if not stamp else 'Нет данных'
+    if stamp and time.monotonic() - stamp < 3.5:
+        try:
+            speed = float(report['fps'])
+            sent = int(report['frame'])
+            skipped = int(report['drop_frames'])
+            if speed > 0:
+                current = f'{speed:.1f}'.replace('.', ',')
+            duplicates = str(int(report['dup_frames']))
+            total = sent + skipped - int(duplicates)
+            if total > 0:
+                drops = f'{skipped} ({100 * skipped / total:.2f} %)'.replace('.', ',')
+        except (ValueError, KeyError):
+            pass
+    audio = owner.engine.audio
+    def device(key):
+        if not owner.cfg.get(key + '_volume', 100):
+            return 'Громкость 0 %'
+        if audio is None:
+            return 'Захват выключен'
+        if not getattr(audio, 'has_' + key, False):
+            return 'Недоступен'
+        stream = getattr(audio, key).stream
+        try:
+            if stream is None or not stream.is_active():
+                return 'Нет сигнала'
+        except (OSError, ValueError, RuntimeError):
+            return 'Недоступен'
+        return 'По умолчанию' if key in audio.fallback else 'Работает'
+
+    # The configured height applies to each screen layout, not the combined width.
+    # Cache only while this panel is open and the same capture process is alive.
+    key = (getattr(proc, 'pid', None), cfg['monitor_mode'], cfg['height'])
+    if geometry is None:
+        geometry = {}
+    if key not in geometry:
+        geometry.clear()
+        selected = core.parse_monitor_selection(cfg['monitor_mode'])
+        sizes, positions = core._multi_layout(selected, core.monitor_rects(), cfg['height'])
+        if positions is None:
+            geometry[key] = f"{cfg['height']}p"
+        else:
+            width = max(x + w for (x, _), (w, _) in zip(positions, sizes))
+            height = max(y + h for (_, y), (_, h) in zip(positions, sizes))
+            geometry[key] = f'{width} × {height}'
+    return [('Режим', state), ('Кодировщик', encoder),
+            ('Целевое разрешение', geometry[key]),
+            ('Битрейт в настройках', br + ' кбит/с'),
+            ('Заданный FPS', fps), ('Средний FPS кодирования', current),
+            ('Отброшено FFmpeg', drops), ('Повторено кадров', duplicates),
+            ('Микрофон', device('mic')), ('Игра и система', device('system'))]
+
+
+class DiagnosticsDialog(W.QDialog):
+    def __init__(self, owner):
+        super().__init__(owner, C.Qt.WindowType.Dialog | C.Qt.WindowType.FramelessWindowHint)
+        self.setWindowTitle('Диагностика ClipTool')
+        self.setAttribute(C.Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(C.Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.owner = owner
+        self.setFixedWidth(min(540, owner.screen().availableGeometry().width() - 24))
+        outer = W.QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        card = W.QFrame()
+        card.setObjectName('clipDialog')
+        outer.addWidget(card)
+        layout = W.QVBoxLayout(card)
+        layout.setContentsMargins(24, 20, 24, 24)
+        layout.setSpacing(14)
+        top = W.QHBoxLayout()
+        title = W.QLabel('Диагностика')
+        title.setObjectName('dialogTitle')
+        top.addWidget(title, 1)
+        close = DialogButton(role='close')
+        close.clicked.connect(self.reject)
+        top.addWidget(close)
+        layout.addLayout(top)
+        grid = W.QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(9)
+        self.values = []
+        self.geometry_cache = {}
+        for i, (name, value) in enumerate(diagnostic_rows(owner, self.geometry_cache)):
+            label = W.QLabel(name)
+            label.setProperty('themeRole', 'muted')
+            grid.addWidget(label, i, 0)
+            field = W.QLabel(value)
+            field.setProperty('rowLabel', True)
+            field.setAlignment(C.Qt.AlignmentFlag.AlignRight | C.Qt.AlignmentFlag.AlignVCenter)
+            grid.addWidget(field, i, 1)
+            self.values.append((name, field))
+        layout.addLayout(grid)
+        note = W.QLabel('FFmpeg считает кадры с начала текущего фрагмента записи или запуска повтора. FPS игры может отличаться.')
+        note.setWordWrap(True)
+        note.setProperty('themeRole', 'muted')
+        layout.addWidget(note)
+        footer = W.QHBoxLayout()
+        self.copied = W.QLabel()
+        footer.addWidget(self.copied, 1)
+        copy = DialogButton('Скопировать отчёт', role='primary')
+        copy.clicked.connect(self.copy_report)
+        footer.addWidget(copy)
+        layout.addLayout(footer)
+        self.timer = C.QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start(1000)
+        self.finished.connect(self.timer.stop)
+
+    def refresh(self):
+        for (_, field), (_, value) in zip(self.values, diagnostic_rows(self.owner, self.geometry_cache)):
+            if field.text() != value:
+                field.setText(value)
+
+    def copy_report(self):
+        lines = [f'ClipTool {updater.APP_VERSION}'] + [
+            f'{key}: {field.text()}' for key, field in self.values]
+        W.QApplication.clipboard().setText('\n'.join(lines))
+        self.copied.setText('Скопировано')
+        C.QTimer.singleShot(2000, self, self.copied.clear)
+
+
 class Main(glass.GlassWindow):
     def __init__(self, cfg, ffmpeg):
         rail_width = 236
@@ -5838,7 +5984,7 @@ class Main(glass.GlassWindow):
         row.setSpacing(8)
         text = W.QLabel(title)
         text.setProperty('rowLabel', True)
-        text.setWordWrap(True)
+        text.setWordWrap(key != 'separate_audio_tracks')
         row.addWidget(text)
         if tooltip:
             row.addWidget(InfoButton(tooltip, row_widget, lower=key == 'continue_from_last_clip'))
@@ -6006,6 +6152,12 @@ class Main(glass.GlassWindow):
         self.slider_row(vol_layout, 'Громкость игры и системы', 'system_volume', 0, 200)
         layout.addWidget(vol_box)
 
+        tracks = self.group(layout, 'Аудиодорожки')
+        self.check_with_info(tracks, 'Раздельные аудиодорожки', 'separate_audio_tracks',
+                             'В клипах и записях с двумя источниками первая дорожка — общий звук, '
+                             'вторая — микрофон, третья — игра и система. '
+                             'Если доступен один источник, сохранится одна дорожка.')
+
     def notifications_form(self, layout):
         form = self.group(layout, 'При сохранении клипа')
         self.choice(form, 'Уведомление', 'save_notify', [('Окошко и звук', 'both'), ('Окошко', 'popup'), ('Звук', 'sound'), ('Ничего', 'none')])
@@ -6072,6 +6224,12 @@ class Main(glass.GlassWindow):
         self.check_with_info(capture, 'Кодировать обрезку на GPU', 'trim_hardware_encode',
                              'Использует аппаратный кодировщик захвата, если он доступен. '
                              'При ошибке или во время записи экрана обрезка выполняется на процессоре.')
+        diagnostics = W.QHBoxLayout()
+        button = W.QPushButton('Диагностика')
+        button.clicked.connect(self.show_diagnostics)
+        diagnostics.addWidget(button)
+        diagnostics.addStretch(1)
+        capture.addRow(diagnostics)
         indicator = self.group(layout, 'Индикатор мгновенного повтора')
         self.check(indicator, 'Показывать индикатор', 'show_replay_indicator')
         indicator_lock = self.check(indicator, 'Закрепить индикатор', 'indicator_locked')
@@ -6163,6 +6321,56 @@ class Main(glass.GlassWindow):
         self.update_result.setStyleSheet('color:#9bdfb0; font-size:15px; padding:4px 8px;')
         update_row.addWidget(self.update_result, 1)
         updates.addRow(update_row)
+
+    def show_diagnostics(self):
+        dialog = getattr(self, '_diagnostics', None)
+        if dialog is None:
+            dialog = self._diagnostics = DiagnosticsDialog(self)
+            dialog.finished.connect(lambda: setattr(self, '_diagnostics', None))
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def offer_recovery(self):
+        # The list is captured once before the UI starts accepting new recordings.
+        if self.quitting:
+            return
+        if not self._unfinished:
+            C.QTimer.singleShot(800, self, self._startup_check)
+            return
+        if self._exit_blocker() or W.QApplication.activeModalWidget() or self._update_busy:
+            C.QTimer.singleShot(1200, self, self.offer_recovery)
+            return
+        item = self._unfinished.pop(0)
+        owner = self.library if self.library and self.library.isVisible() else None
+        if owner is None and self.isVisible():
+            owner = self
+        text = 'Собрать уцелевшие фрагменты в новый MP4? Если выбрать «Позже», напомним при следующем запуске.'
+        if not item.has_index:
+            text += ' Для этой записи часть звука может быть недоступна.'
+        detail = f'{item.game} · {item.began:%d.%m.%Y %H:%M} · {max(1, round(item.size / 1048576))} МБ'
+        dialog = ClipDialog(owner, 'Незавершённая запись', text, detail=detail,
+                            confirm='Восстановить', cancel_text='Позже', discard=True)
+        if owner is None:
+            dialog.setWindowFlag(C.Qt.WindowType.WindowStaysOnTopHint)
+            dialog.setWindowIcon(W.QApplication.windowIcon())
+        choice = dialog.exec()
+        try:
+            if choice == W.QDialog.DialogCode.Accepted:
+                if self.recorder.restore(item):
+                    self.update_record_buttons()
+                    self.record_toast.display('Восстанавливаю запись…', ms=None)
+                    return
+                self.show_tray_warning('Восстановление отложено', 'Напомним при следующем запуске ClipTool.')
+            elif choice == 2:
+                confirm = ClipDialog(owner, 'Удалить фрагменты?', 'Переместить незавершённую запись в корзину?',
+                                     detail=detail, confirm='Удалить', danger=True)
+                if confirm.exec() == W.QDialog.DialogCode.Accepted:
+                    item.validate(rec.REC_TMP)
+                    Library._trash_path(item.folder)
+        except (OSError, ValueError, RuntimeError) as exc:
+            show_warning(owner, 'Незавершённая запись', str(exc))
+        C.QTimer.singleShot(200, self, self.offer_recovery)
 
     def toggle_autostart(self, enabled):
         try:
@@ -6348,6 +6556,8 @@ class Main(glass.GlassWindow):
             return show_warning(self, 'ClipTool', f'Не удалось создать папку: {e}')
 
         self.cfg.update(values)
+        if {'mic_volume', 'system_volume', 'separate_audio_tracks'}.intersection(values):
+            self.recorder.checkpoint_audio()
         if 'save_dir' in values:
             default_rec = rec.recordings_dir({**self.cfg, 'rec_dir': ''})
             self.fields['rec_dir'].setPlaceholderText(str(default_rec))
@@ -6849,7 +7059,7 @@ class Main(glass.GlassWindow):
             self.record_pause()
         elif k == 'record':
             state, info = v
-            if info.get('path') and not str(self.cfg.get('rec_dir') or '').strip():
+            if info.get('path') and not info.get('restored') and not str(self.cfg.get('rec_dir') or '').strip():
                 folder = rec.recordings_dir(self.cfg)
                 if Path(info['path']).parent.parent == folder:
                     self.change({'rec_dir': str(folder)})
@@ -6869,9 +7079,12 @@ class Main(glass.GlassWindow):
             elif info.get('saving'):
                 text = 'Запись остановлена, сохраняю…'
             elif info.get('path'):
-                text = 'Запись сохранена'
+                text = 'Запись восстановлена' if info.get('restored') else 'Запись сохранена'
             elif info.get('error'):
-                text = 'Запись не сохранилась: ' + str(info['error'])
+                text = ('Не удалось восстановить запись: ' if info.get('restored') else 'Запись не сохранилась: ') + str(info['error'])
+            if info.get('restored'):
+                popup = True
+                C.QTimer.singleShot(500, self, self.offer_recovery)
             if info.get('recovery'):
                 self.show_tray_warning('Исходные файлы записи сохранены', info['recovery'])
             if text and info.get('warning'):
@@ -7475,7 +7688,9 @@ def main(startup_splash=None):
                 None, 'ClipTool',
                 f'Не удалось создать папку записей. Выберите папку в настройках.\n{exc}'
             )
+    unfinished = rec.recovery.pending(rec.REC_TMP)
     w = Main(cfg, ffmpeg)
+    w._unfinished = unfinished
     w.apply_theme()
     try:
         app.styleHints().colorSchemeChanged.connect(w.on_system_theme_changed)
@@ -7490,7 +7705,9 @@ def main(startup_splash=None):
     if '--tray' not in sys.argv:
         w.show()
         C.QTimer.singleShot(0, finish_splash)
-    if cfg.get('auto_update_check', True):
+    if unfinished:
+        C.QTimer.singleShot(400, w, w.offer_recovery)
+    elif cfg.get('auto_update_check', True):
         C.QTimer.singleShot(1200, w, w._startup_check)
     app.exec()
 

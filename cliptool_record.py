@@ -11,14 +11,17 @@
 Пока идёт запись, мгновенный повтор не работает (это решает окно настроек, см. App).
 """
 import shutil
+import math
 import subprocess
 import tempfile
 import threading
 import time
 from datetime import datetime
+from contextlib import nullcontext
 from pathlib import Path
 
 import cliptool as core
+import cliptool_recovery as recovery
 from audio_buffer import AudioBuffer, probe_duration
 
 REC_TMP = Path(tempfile.gettempdir()) / "ClipTool_rec"
@@ -116,6 +119,7 @@ class FullRecorder:
                 self.log(f"[!] не удалось создать временную папку записи: {e}")
                 self._reset_session()
                 return False
+            recovery.checkpoint(self.session, game, self.cfg)
             if self.audio is not None:
                 self.spools = self.audio.start_spool(self.session)
             if not self._start_part():
@@ -126,6 +130,11 @@ class FullRecorder:
         self.log(f"[rec] запись началась: {self.game}, {self.encoders[self.enc_i][0]}")
         self._emit(RECORDING)
         return True
+
+    def checkpoint_audio(self):
+        with self.lock:
+            if self.session and self.state in (RECORDING, PAUSED):
+                recovery.checkpoint(self.session, self.game, self.cfg)
 
     def pause(self):
         with self.lock:
@@ -170,6 +179,8 @@ class FullRecorder:
                 self._finish_part()
             session, parts, spools = self.session, list(self.parts), self.spools
             game, began, active, audio = self.game, self.began, self.active_total, self.audio
+            cfg = dict(self.cfg)
+            recovery.checkpoint(session, game, cfg)
             if self.audio is not None:
                 self.audio.detach_spool()
             self.state = IDLE
@@ -177,7 +188,7 @@ class FullRecorder:
             self._reset_session()
         self._emit(IDLE, {"saving": True, "warning": warning})
         t = threading.Thread(target=self._finalize,
-                             args=(session, parts, spools, game, began, active, audio, warning), daemon=True)
+                             args=(session, parts, spools, game, began, active, audio, warning, cfg), daemon=True)
         t.start()
         return t
 
@@ -203,9 +214,7 @@ class FullRecorder:
                     log.write(f"\n--- {datetime.now():%H:%M:%S} {diagnostic} ---\n".encode("utf-8"))
                     log.flush()
                     try:
-                        self.proc = subprocess.Popen(
-                            cmd, stdin=subprocess.PIPE, stdout=log, stderr=log,
-                            creationflags=core.capture_flags(self.cfg))
+                        self.proc = core.launch_capture(cmd, log, self.cfg)
                     except OSError as exc:
                         if self.gpu_path is None:
                             raise
@@ -217,6 +226,7 @@ class FullRecorder:
             self.log(f"[!] ffmpeg для записи не запустился: {e}")
             self.proc = None
             return False
+        recovery.bind_encoder(self.proc)
         self.part_path = path
         self.part_started = self.active_since = time.time()
         self.part_progress = time.monotonic()
@@ -351,20 +361,39 @@ class FullRecorder:
         if session:
             shutil.rmtree(session, ignore_errors=True)
 
-    def _mux_part(self, part, out, start, end, spools, session, audio):
+    def restore(self, item):
+        """Reserve the existing finalization slot before doing disk I/O off the UI thread."""
+        with self.lock:
+            if self.state != IDLE or self.finalizing or item.folder == self.session:
+                return False
+            self.finalizing += 1
+        cfg = {**self.cfg, **item.settings}
+        parts = [(path, mtime) for path, _, mtime in item.parts]
+        worker = threading.Thread(target=self._finalize, daemon=True,
+                                  args=(item.folder, parts, {}, item.game, item.began, 0,
+                                        AudioBuffer(), "", cfg, item))
+        try:
+            worker.start()
+        except RuntimeError:
+            with self.lock:
+                self.finalizing -= 1
+            raise
+        return True
+
+    def _mux_part(self, part, out, start, end, spools, session, audio, cfg):
         """Один кусок видео + звук за его время -> mp4 (видео не перекодируется)."""
         if spools and audio is not None:
-            off = -float(self.cfg.get("audio_offset_ms", 0)) / 1000.0
+            off = -float(cfg.get("audio_offset_ms", 0)) / 1000.0
             tracks = []
             try:
                 for name, wav in audio.dump_wavs_from_spool(
                         str(session), spools, start + off, end + off):
-                    vol = (self.cfg["mic_volume"] if name == "mic"
-                           else self.cfg["system_volume"]) / 100
+                    vol = (cfg["mic_volume"] if name == "mic"
+                           else cfg["system_volume"]) / 100
                     tracks.append((wav, vol))
                 if tracks:
                     AudioBuffer.run_mux(str(part), str(out), tracks, self.ffmpeg,
-                                        faststart=True)
+                                        faststart=True, separate=cfg.get("separate_audio_tracks", False))
                     return True
             except Exception as e:
                 self.log(f"[rec] звук не приклеился ({e}), сохраняю этот кусок без звука")
@@ -374,52 +403,95 @@ class FullRecorder:
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return False
 
-    def _finalize(self, session, parts, spools, game, began, active, audio, warning=""):
+    def _finalize(self, session, parts, spools, game, began, active, audio, warning="",
+                  cfg=None, restoring=None):
+        cfg = dict(self.cfg) if cfg is None else cfg
         result = {}
         keep_session = False
         try:
+            if restoring:
+                restoring.validate(REC_TMP)
+                spools, missing = AudioBuffer.recover_spools(session)
+                if missing:
+                    warning = "Часть звука недоступна. Исходные файлы оставлены на диске."
+                    keep_session = True
             if not parts:
                 raise RuntimeError("ffmpeg не успел записать ни одного кадра")
-            out_dir = recordings_dir(self.cfg) / game
+            out_dir = recordings_dir(cfg) / game
             out_dir.mkdir(parents=True, exist_ok=True)
             out = out_dir / (began.strftime("%d.%m.%Y %H-%M-%S") + ".mp4")
+            if restoring:
+                out = out.with_stem(out.stem + " (восстановлено)")
             video_bytes = sum(path.stat().st_size for path, _ in parts)
             core.require_space(out_dir, video_bytes)
             if len(parts) > 1:
                 core.require_space(session, video_bytes)
-            sound_warning = audio.warning(self.cfg, spools) if audio is not None else ""
-            with tempfile.TemporaryDirectory(prefix=".cliptool-export-", dir=out_dir) as staging:
+            sound_warning = audio.warning(cfg, spools) if audio is not None and not restoring else ""
+            scratch = (tempfile.TemporaryDirectory(prefix="restore-", dir=REC_TMP)
+                       if restoring else nullcontext(session))
+            with scratch as work, tempfile.TemporaryDirectory(prefix=".cliptool-export-", dir=out_dir) as staging:
+                work = Path(work)
                 pending = Path(staging) / "recording.mp4"
                 muxed = []
                 for i, (part, end_ts) in enumerate(parts):
-                    dur = probe_duration(str(part), ffmpeg=self.ffmpeg)
-                    target = pending if len(parts) == 1 else session / f"mux_{i:03d}.mp4"
+                    try:
+                        dur = probe_duration(str(part), ffmpeg=self.ffmpeg)
+                        if not math.isfinite(dur) or dur <= 0:
+                            raise ValueError("Повреждён фрагмент записи")
+                    except ValueError:
+                        if not restoring:
+                            raise
+                        keep_session = True
+                        warning = "Не все фрагменты удалось прочитать. Исходные файлы сохранены."
+                        continue
+                    if restoring:
+                        active += dur
+                    target = pending if len(parts) == 1 else work / f"mux_{i:03d}.mp4"
                     if spools:
                         core.require_space(session, int(dur * sum(
                             sp.rate * sp.channels * 2 for sp in spools.values())))
-                    ok = self._mux_part(part, target, end_ts - dur, end_ts, spools, session, audio)
+                    ok = self._mux_part(part, target, end_ts - dur, end_ts, spools, work, audio, cfg)
                     if spools and not ok:
                         sound_warning = "Не удалось добавить звук к части записи."
                         keep_session = True
                     muxed.append(target)
+                if not muxed:
+                    raise ValueError("Не найдено целых фрагментов видео")
+                if len(muxed) == 1 and muxed[0] != pending:
+                    shutil.copyfile(muxed[0], pending)
                 if len(muxed) > 1:
                     core.require_space(out_dir, sum(m.stat().st_size for m in muxed))
-                    lst = session / "list.txt"
+                    lst = work / "list.txt"
                     lst.write_text("".join(f"file '{m.name}'\n" for m in muxed), encoding="utf-8")
                     subprocess.run([self.ffmpeg, "-y", "-f", "concat", "-safe", "1",
-                                    "-i", str(lst), "-c", "copy", "-movflags", "+faststart",
+                                    "-i", str(lst), "-map", "0:v:0", "-map", "0:a?",
+                                    "-c", "copy", "-movflags", "+faststart",
                                     str(pending)],
                                    check=True, creationflags=NO_WINDOW,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if restoring:
+                    duration = probe_duration(str(pending), ffmpeg=self.ffmpeg)
+                    if not pending.stat().st_size or not math.isfinite(duration) or duration <= 0:
+                        raise ValueError("Не удалось проверить восстановленный файл")
+                    if duration < active - max(0.25, 0.02 * active):
+                        warning = "Запись восстановлена частично. Исходные файлы оставлены на диске."
+                        keep_session = True
                 out = core.publish_video(pending, out)
             result = {"path": str(out), "seconds": active}
+            if restoring:
+                try:
+                    # Any change during recovery prevents automatic removal of the raw session.
+                    restoring.validate(REC_TMP)
+                    (session / "restored.txt").write_text(out.name, encoding="utf-8")
+                except (OSError, ValueError):
+                    keep_session = True
             if warning or sound_warning:
                 result["warning"] = " ".join(filter(None, (warning, sound_warning)))
             if keep_session:
                 result["recovery"] = str(session)
             self.log(f"[rec] запись сохранена ({active:.0f} с): {out}")
         except Exception as e:
-            keep_session = bool(parts)
+            keep_session = bool(parts) or bool(restoring)
             where = f" Необработанные куски лежат тут: {session}" if keep_session else ""
             self.log(f"[!] запись не удалось сохранить: {e}.{where}")
             result = {"error": str(e)}
@@ -432,6 +504,8 @@ class FullRecorder:
                 shutil.rmtree(session, ignore_errors=True)
             with self.lock:
                 self.finalizing = max(self.finalizing - 1, 0)
+            if restoring:
+                result["restored"] = True
             self._emit(IDLE, result)
 
     def shutdown(self, timeout=300):

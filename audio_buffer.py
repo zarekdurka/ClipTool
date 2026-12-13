@@ -1,8 +1,10 @@
 import bisect
 import collections
+import math
 import os
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import threading
@@ -23,16 +25,70 @@ class _Spool:
     тем же способом, что и для клипов. Если диск переполнился, запись звука молча
     прекращается (видео при этом продолжает писаться)."""
 
+    # Small buffered timestamp log for recovering PCM after a crash. A missing
+    # index must never interrupt the normal in-memory recording path.
+    _HEADER = struct.Struct("<4sII")
+    _PACKET = struct.Struct("<dI")
+
     def __init__(self, path, rate, channels):
         self.path = str(path)
         self.rate = rate
         self.channels = channels
-        self.f = open(self.path, "wb")
+        self.f = open(self.path, "wb", buffering=16384)
+        self.index = None
+        try:
+            self.index = open(self.path + ".idx", "wb", buffering=128)
+            self.index.write(self._HEADER.pack(b"CTA1", rate, channels))
+            self.index.flush()
+        except OSError:
+            self._close_index()
         self.ts, self.pos, self.cnt = [], [], []
         self.frames = 0
         self.paused = False
         self.failed = False
         self.lock = threading.Lock()
+
+    def _close_index(self):
+        index, self.index = self.index, None
+        if index is not None:
+            try:
+                index.close()
+            except OSError:
+                pass
+
+    @classmethod
+    def from_disk(cls, path):
+        """Read only complete packets, ignoring a torn tail in either file."""
+        path = str(path)
+        size = os.path.getsize(path)
+        with open(path + ".idx", "rb") as index:
+            header = index.read(cls._HEADER.size)
+            if len(header) != cls._HEADER.size:
+                raise ValueError("Нет заголовка звуковой дорожки")
+            magic, rate, channels = cls._HEADER.unpack(header)
+            if magic != b"CTA1" or not 8000 <= rate <= 384000 or not 1 <= channels <= 32:
+                raise ValueError("Повреждён заголовок звуковой дорожки")
+            sp = cls.__new__(cls)
+            sp.path, sp.rate, sp.channels = path, rate, channels
+            sp.f = sp.index = None
+            sp.lock = threading.Lock()
+            sp.paused = sp.failed = False
+            sp.ts, sp.pos, sp.cnt, sp.frames = [], [], [], 0
+            limit = size // (2 * channels)
+            while sp.frames < limit:
+                packet = index.read(cls._PACKET.size)
+                if len(packet) != cls._PACKET.size:
+                    break
+                stamp, count = cls._PACKET.unpack(packet)
+                if (not math.isfinite(stamp) or not 0 < count <= rate
+                        or (sp.ts and stamp < sp.ts[-1])):
+                    break
+                sp.ts.append(stamp)
+                sp.pos.append(sp.frames)
+                sp.cnt.append(min(count, limit - sp.frames))
+                sp.frames += sp.cnt[-1]
+            sp.failed = sp.frames < limit
+            return sp
 
     def write(self, t0, pcm, count):
         if self.paused or self.failed or self.f is None:
@@ -46,11 +102,17 @@ class _Spool:
                 self.pos.append(self.frames)
                 self.cnt.append(count)
                 self.frames += count
+                if self.index is not None:
+                    try:
+                        self.index.write(self._PACKET.pack(t0, count))
+                    except OSError:
+                        self._close_index()
         except (OSError, ValueError):
             self.failed = True
 
     def close(self):
         with self.lock:
+            self._close_index()
             if self.f is not None:
                 try:
                     self.f.close()
@@ -366,6 +428,24 @@ class AudioBuffer:
             return "Устройство по умолчанию: " + ", ".join(changed)
         return ""
 
+    @staticmethod
+    def recover_spools(folder):
+        spools = {}
+        missing = []
+        for name in ("system", "mic"):
+            path = os.path.join(folder, name + ".pcm")
+            if not os.path.isfile(path):
+                continue
+            try:
+                sp = _Spool.from_disk(path)
+                if sp.frames or name == "system":
+                    spools[name] = sp
+                if sp.failed or not sp.frames and name == "mic":
+                    missing.append(name)
+            except (OSError, ValueError):
+                missing.append(name)
+        return spools, missing
+
     def start_spool(self, folder):
         """Начинает писать звук на диск. Возвращает {"system": _Spool, "mic": _Spool}."""
         spools = {}
@@ -439,7 +519,7 @@ class AudioBuffer:
         return res
 
     def mux(self, video_in, video_out, clip_start, clip_end,
-            mic_volume=1.0, system_volume=1.0, offset_ms=0, ffmpeg="ffmpeg"):
+            mic_volume=1.0, system_volume=1.0, offset_ms=0, ffmpeg="ffmpeg", separate=False):
         """Берёт видео без звука + звук за [clip_start, clip_end] -> готовый клип."""
         off = offset_ms / 1000.0
         tmp = tempfile.mkdtemp(prefix="cliptool_")
@@ -451,22 +531,25 @@ class AudioBuffer:
             if not tracks:
                 shutil.copyfile(video_in, video_out)
                 return
-            self.run_mux(video_in, video_out, tracks, ffmpeg)
+            self.run_mux(video_in, video_out, tracks, ffmpeg, separate=separate)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
     @staticmethod
-    def run_mux(video_in, video_out, tracks, ffmpeg="ffmpeg", faststart=False):
+    def run_mux(video_in, video_out, tracks, ffmpeg="ffmpeg", faststart=False, separate=False):
         """tracks: [(wav-файл, громкость)]. Видео копируется без перекодирования."""
         cmd = [ffmpeg, "-y", "-i", video_in]
         for path, _ in tracks:
             cmd += ["-i", path]
+        # Both producers order the inputs as system, microphone. Split after
+        # volume adjustment, so a muted track never leaks unmuted audio.
+        separate = separate and len(tracks) == 2
         parts = []
         for i, (_, vol) in enumerate(tracks, start=1):
             parts.append(
                 f"[{i}:a]aresample=48000,"
                 f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
-                f"volume={vol}[a{i}]"
+                f"volume={vol}" + (f",asplit=2[a{i}][solo{i}]" if separate else f"[a{i}]")
             )
         if len(tracks) == 1:
             parts.append("[a1]anull[aout]")
@@ -478,6 +561,11 @@ class AudioBuffer:
         cmd += ["-filter_complex", ";".join(parts),
                 "-map", "0:v", "-map", "[aout]",
                 "-c:v", "copy", "-c:a", "aac", "-b:a", "160k"]
+        if separate:
+            cmd += ["-map", "[solo2]", "-map", "[solo1]"]
+            for i, label in enumerate(("Общий звук", "Микрофон", "Игра и система")):
+                cmd += [f"-metadata:s:a:{i}", "handler_name=" + label,
+                        f"-disposition:a:{i}", "default" if i == 0 else "0"]
         if faststart:
             cmd += ["-movflags", "+faststart"]
         cmd += [video_out]
