@@ -130,6 +130,7 @@ DEFAULTS = {
     "indicator_custom_y": 900,
     # True: ffmpeg получает приоритет «ниже обычного», игре достаётся больше процессора
     "ffmpeg_low_priority": True,
+    "trim_hardware_encode": False,
 }
 
 user32 = ctypes.windll.user32
@@ -350,6 +351,13 @@ def monitor_selection_label(value):
     indices = parse_monitor_selection(value)
     return ", ".join(f"{names.get(i, 'Монитор')} (экран {i + 1})" for i in indices)
 
+@lru_cache(maxsize=4)
+def _ffmpeg_encoders(ffmpeg):
+    return subprocess.run(
+        [ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True,
+        creationflags=0x08000000, timeout=10, check=True).stdout
+
+
 def usable_encoders(ffmpeg):
     """Кодировщики видео, которые умеет эта сборка ffmpeg (ещё не значит, что железо есть).
 
@@ -358,10 +366,8 @@ def usable_encoders(ffmpeg):
     Recorder.keeper переключится на следующий по списку.
     """
     try:
-        out = subprocess.run(
-            [ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True,
-            creationflags=0x08000000, timeout=10).stdout
-    except Exception:
+        out = _ffmpeg_encoders(os.fspath(ffmpeg))
+    except (OSError, subprocess.SubprocessError, UnicodeError):
         out = ""
     usable = [(name, args) for name, args in ENCODER_CANDIDATES if name in out]
     # libx264 оставляем в любом случае: это последний надёжный вариант, он есть
@@ -384,6 +390,25 @@ def capture_encoder_index(encoders, saved):
         else:
             saved = "h264_nvenc" if any(name == "h264_nvenc" for name, _ in encoders) else saved
     return next((i for i, (name, _) in enumerate(encoders) if name == saved), 0)
+
+
+def encode_trim(input_args, output, flags, *, hardware="", audio_args=()):
+    """Encode the edit, retrying with the standard CPU path on GPU failure."""
+    cpu = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p"]
+    gpu = {
+        "h264_nvenc": ["-preset", "p5", "-rc", "constqp", "-qp", "19", "-pix_fmt", "yuv420p"],
+        "h264_amf": ["-quality", "quality", "-rc", "cqp", "-qp_i", "18", "-qp_p", "20",
+                     "-pix_fmt", "nv12"],
+        "h264_qsv": ["-preset", "medium", "-global_quality", "19", "-pix_fmt", "nv12"],
+    }.get(hardware)
+    options = (["-c:v", hardware, *gpu], cpu) if gpu else (cpu,)
+    for video_args in options:
+        result = subprocess.run(
+            [*input_args, *video_args, *audio_args, "-f", "mp4", str(output)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=flags)
+        if result.returncode == 0 and output.is_file() and output.stat().st_size > 0:
+            break
+    return result
 
 
 _config_lock = threading.RLock()

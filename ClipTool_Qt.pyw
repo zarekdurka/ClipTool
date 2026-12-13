@@ -1,7 +1,7 @@
 ﻿import sys, os, ctypes, json, threading, time, subprocess, tempfile, winreg, hashlib, re, shutil
 from pathlib import Path
 from ctypes import wintypes
-from stat import FILE_ATTRIBUTE_REPARSE_POINT
+from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISREG
 
 if __name__ == '__main__':
     import cliptool_startup
@@ -975,12 +975,19 @@ class NumberChoice(DetailCombo):
 
 def recent_mp4_files(folder):
     entries = []
-    for path in folder.glob('*.mp4'):
-        try:
-            if path.is_file():
-                entries.append((path.stat().st_mtime_ns, path))
-        except OSError:
-            continue
+    try:
+        with os.scandir(folder) as files:
+            for entry in files:
+                if not entry.name.casefold().endswith('.mp4'):
+                    continue
+                try:
+                    info = entry.stat()
+                    if S_ISREG(info.st_mode):
+                        entries.append((info.st_mtime_ns, folder / entry.name))
+                except OSError:
+                    continue
+    except OSError:
+        pass
     return sorted(entries, key=lambda x: (x[0], x[1].name.casefold()), reverse=True)
 
 
@@ -990,10 +997,25 @@ CLIP_THUMBNAIL_ROLE = C.Qt.ItemDataRole.UserRole + 2
 CLIP_MODIFIED_ROLE = C.Qt.ItemDataRole.UserRole + 3
 CLIP_STAMP_ROLE = C.Qt.ItemDataRole.UserRole + 4
 UNDO_FOLDER_PATTERN = re.compile(r'^\.cliptool-undo-[a-z0-9_]{8}$')
+EXPORT_FOLDER_PATTERN = re.compile(r'^\.cliptool-export-[a-z0-9_]{8}$')
 CLIPBOARD_MOVE_FORMAT = 'application/x-qt-windows-mime;value="Preferred DropEffect"'
 CLIP_ROW_HEIGHT = 57
 THUMBNAIL_WIDTH = 144
 THUMBNAIL_HEIGHT = 84
+PREVIEW_WIDTH = 1920
+PREVIEW_HEIGHT = 1080
+
+
+def preview_size(native_size):
+    if native_size.width() <= PREVIEW_WIDTH and native_size.height() <= PREVIEW_HEIGHT:
+        return native_size
+    return native_size.scaled(PREVIEW_WIDTH, PREVIEW_HEIGHT, C.Qt.AspectRatioMode.KeepAspectRatio)
+
+
+def compact_preview(image):
+    size = preview_size(image.size())
+    return image if size == image.size() else image.scaled(
+        size, C.Qt.AspectRatioMode.IgnoreAspectRatio, C.Qt.TransformationMode.SmoothTransformation)
 
 
 class LibraryItemDelegate(W.QStyledItemDelegate):
@@ -1664,10 +1686,19 @@ class VideoViewport(W.QGraphicsView):
             self.offset = C.QPoint(0, 0)
         self._layout_video()
 
-    def zoom_step(self, direction):
+    def zoom_step(self, direction, anchor):
         if not self.fullscreen:
             return
-        self.zoom = max(1.0, min(4.0, self.zoom * (1.15 if direction > 0 else 1 / 1.15)))
+        size = self.viewport().size()
+        before = self.video_canvas(size)
+        zoom = max(1.0, min(4.0, self.zoom * (1.15 if direction > 0 else 1 / 1.15)))
+        if zoom == self.zoom or before.isEmpty():
+            return
+        self.zoom = zoom
+        after = self.video_canvas(size)
+        x = after.x() + (anchor.x() - before.x()) * after.width() / before.width()
+        y = after.y() + (anchor.y() - before.y()) * after.height() / before.height()
+        self.offset += C.QPoint(round(anchor.x() - x), round(anchor.y() - y))
         self._clamp()
         self._layout_video()
 
@@ -1687,8 +1718,10 @@ class VideoViewport(W.QGraphicsView):
 
     def wheelEvent(self, event):
         step = event.angleDelta().y() or event.pixelDelta().y()
-        if step:
-            self.zoom_step(1 if step > 0 else -1)
+        if step and self.fullscreen:
+            # The wheel may come from the crop overlay above the video.
+            anchor = self.viewport().mapFromGlobal(event.globalPosition())
+            self.zoom_step(1 if step > 0 else -1, anchor)
         event.accept()
 
     def mousePressEvent(self, event):
@@ -1941,7 +1974,7 @@ class CropOverlay(W.QWidget):
 
 
 class StillFrameBus(C.QObject):
-    ready = C.Signal(int, object, str)  # token, QImage | None, error text
+    ready = C.Signal(int, object, object, str)  # token, image, native size, error
     thumbnail_ready = C.Signal(object, object)  # (row, path, mtime_ns), QImage or None on failed decode
     thumbnails_finished = C.Signal()
 
@@ -1975,10 +2008,15 @@ class FirstFrameCache:
 
     def load(self, path):
         f = self._file(path)
-        if f is None or not f.is_file():
-            return None
-        image = G.QImage(str(f))
-        return None if image.isNull() else image
+        if f is None:
+            return None, None
+        reader = G.QImageReader(str(f))
+        native_size = reader.size()
+        if not native_size.isValid():
+            return None, None
+        reader.setScaledSize(preview_size(native_size))
+        image = reader.read()
+        return (None, None) if image.isNull() else (image, native_size)
 
     def thumbnail(self, path, modified):
         cached = self._file(path, thumbnail=True, modified=modified)
@@ -2501,8 +2539,7 @@ class Library(glass.GlassWindow):
         self.owner = owner
         self._closed = False
         self._preview_process = None
-        self._preview_process_token = None
-        self._preview_jobs = 0  # running first-frame threads (cancelled ones included)
+        self._preview_jobs = 0  # at most one first-frame worker
         self._preview_pending = None
         self._frame_cache = FirstFrameCache()
         self._prefetch_process = None
@@ -2536,6 +2573,7 @@ class Library(glass.GlassWindow):
         self.path = None
         self._active_list = None
         self._open_folder = None
+        self._listed_clips = []
         self._pending_deletions = []
         self._deleting_folders = False
         self._resume_after_seek = False
@@ -2836,7 +2874,11 @@ class Library(glass.GlassWindow):
         self._folder_refresh_timer.setSingleShot(True)
         self._folder_refresh_timer.setInterval(150)
         self._folder_refresh_timer.timeout.connect(self._refresh_from_disk)
-        self._folder_watcher.directoryChanged.connect(lambda _: self._folder_refresh_timer.start())
+        self._folder_watcher.directoryChanged.connect(self._library_dir_changed)
+        self._dirty_library_dirs = set()
+        self._library_children = {}
+        self._library_root = None
+        self._library_root_has_videos = False
         self._library_dirs = set()
         W.QApplication.instance().installEventFilter(self)
         self.refresh()
@@ -3051,9 +3093,41 @@ class Library(glass.GlassWindow):
             self.split.setSizes(self._saved_split_sizes)
         C.QTimer.singleShot(0, self._update_crop_rect)
 
+    def _library_dir_changed(self, path):
+        self._dirty_library_dirs.add(Path(path))
+        self._folder_refresh_timer.start()
+
     def _refresh_from_disk(self):
-        if not self._closed:
-            self.refresh(folder=self._open_folder, preserve_selection=True)
+        dirty = self._dirty_library_dirs
+        self._dirty_library_dirs = set()
+        if self._closed or self._deleting_folders:
+            return
+        # A new clip in a known directory does not require walking the library.
+        # Any change to its subdirectories still goes through refresh(), which
+        # handles nested folders, aliases and pending undo recovery.
+        clips = None
+        for folder in dirty:
+            expected = self._library_children.get(folder)
+            if expected is None:
+                break
+            try:
+                with os.scandir(folder) as entries:
+                    children = {entry.name for entry in entries if entry.is_dir()
+                                and not EXPORT_FOLDER_PATTERN.fullmatch(entry.name)}
+            except OSError:
+                break
+            if children != expected:
+                break
+            if folder == self._library_root:
+                clips = recent_mp4_files(folder)
+                if bool(clips) != self._library_root_has_videos:
+                    break
+        else:
+            if self._open_folder in dirty:
+                self.load_files(self.folders.currentItem(), preserve_selection=True,
+                                entries=clips if self._open_folder == self._library_root else None)
+            return
+        self.refresh(folder=self._open_folder, preserve_selection=True)
 
     def _watch_library_dirs(self):
         directories = self._library_dirs.copy()
@@ -3068,6 +3142,7 @@ class Library(glass.GlassWindow):
     def refresh(self, *_, folder=None, preserve_selection=False):
         if self._deleting_folders:
             return
+        self._dirty_library_dirs.clear()
         recordings = rec.recordings_dir(self.owner.cfg).resolve()
         showing_recordings = bool(self.mode.currentIndex())
         base = recordings if showing_recordings else Path(self.owner.cfg['save_dir']).resolve()
@@ -3077,6 +3152,7 @@ class Library(glass.GlassWindow):
                     self._recover_staged_item(stage, expected=base.name)
         selected = {self._item_path(item) for item in self.folders.selectedItems()} if preserve_selection else set()
         watched = set()
+        library_children = {}
         # If the configured folder does not yet exist, notice when it is created.
         parent = base
         while not parent.is_dir() and parent != parent.parent:
@@ -3091,6 +3167,8 @@ class Library(glass.GlassWindow):
             for directory, subdirs, _ in os.walk(base):
                 watched.add(directory)
                 parent = Path(directory)
+                library_children[parent] = {name for name in subdirs
+                                            if not EXPORT_FOLDER_PATTERN.fullmatch(name)}
                 descendants = []
                 for name in sorted(subdirs, key=str.casefold):
                     path = parent / name
@@ -3102,7 +3180,7 @@ class Library(glass.GlassWindow):
                         if not link and UNDO_FOLDER_PATTERN.fullmatch(name):
                             self._recover_staged_item(path)
                             continue
-                        if not link and re.fullmatch(r'\.cliptool-export-[a-z0-9_]{8}', name):
+                        if not link and EXPORT_FOLDER_PATTERN.fullmatch(name):
                             continue
                     except (OSError, RuntimeError):
                         continue
@@ -3135,12 +3213,21 @@ class Library(glass.GlassWindow):
             else:
                 self.folders.setCurrentItem(preferred or self.folders.item(0))
         self._library_dirs = watched
+        self._library_children = library_children
+        self._library_root = base
+        self._library_root_has_videos = has_root_videos
         self.folders._position_folder_trash()
         self.load_files(self.folders.currentItem(), preserve_selection=preserve_selection)
 
-    def load_files(self, item, *_, preserve_selection=False):
+    def load_files(self, item, *_, preserve_selection=False, entries=None):
         folder = self._item_path(item)
         preserve_selection = preserve_selection and folder == self._open_folder
+        changed = entries if entries is not None else (recent_mp4_files(folder) if folder is not None else [])
+        if preserve_selection and changed == self._listed_clips:
+            self._sync_clip()
+            self._watch_library_dirs()
+            return
+        self._listed_clips = changed
         selected = {self._item_path(clip) for clip in self.files.selectedItems()} if preserve_selection else set()
         current = self._item_path(self.files.currentItem()) if preserve_selection else None
         bar = self.files.verticalScrollBar()
@@ -3150,7 +3237,6 @@ class Library(glass.GlassWindow):
         self._thumbnail_items.clear()
         self._thumbnail_failures.clear()
         self._open_folder = folder
-        changed = recent_mp4_files(folder) if folder is not None else []
         with C.QSignalBlocker(self.files):
             self.files.clear()
             preferred = None
@@ -3788,15 +3874,13 @@ class Library(glass.GlassWindow):
         self._start_pending_preview()
 
     def _start_pending_preview(self, first_frame=None):
-        # No waiting for the previous job: it was already cancelled in select(),
-        # and its late result is dropped by the token check.
-        if self._closed or self._preview_pending is None:
+        # Keep only the newest selection while a cancelled decode is unwinding.
+        if self._closed or self._preview_pending is None or self._preview_jobs:
             return
         token, selected_path = self._preview_pending
         self._preview_pending = None
         process = StillFrameProcess()
         self._preview_process = process
-        self._preview_process_token = token
         self._preview_jobs += 1
         ffmpeg = self.owner.ffmpeg
         flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)  # the user is waiting: normal priority
@@ -3805,32 +3889,39 @@ class Library(glass.GlassWindow):
 
         def decode_first_frame():
             image, error = None, ''
+            native_size = None
             try:
-                if first_frame is not None:
+                if process.cancelled:
+                    pass
+                elif first_frame is not None:
                     image = first_frame
-                    if not process.cancelled:
-                        cache.store(selected_path, image)
+                    native_size = image.size()
+                    cache.store(selected_path, image)
+                    image = compact_preview(image)
                 else:
-                    image = cache.load(selected_path)
-                    if image is None:
+                    image, native_size = cache.load(selected_path)
+                    if image is None and not process.cancelled:
                         image, error = grab_first_frame(ffmpeg, selected_path, process, flags)
                         if image is not None and not process.cancelled:
+                            native_size = image.size()
                             cache.store(selected_path, image)
+                            image = compact_preview(image)
             except Exception as exc:
                 image, error = None, str(exc)
-            result_signal.emit(token, image, error)
+            result_signal.emit(token, None if process.cancelled else image, native_size, error)
 
         threading.Thread(target=decode_first_frame, name='ClipTool-first-frame', daemon=True).start()
 
-    def _still_frame_ready(self, token, image, error=''):
+    def _still_frame_ready(self, token, image, native_size, error):
         self._preview_jobs = max(0, self._preview_jobs - 1)
-        if token == self._preview_process_token:
-            self._preview_process = None
+        self._preview_process = None
         if self._closed:
             self._release_if_closed()
             return
         self._schedule_thumbnails()
         if token != self._selection_token or self.path is None:
+            if not self._preview_timer.isActive():
+                self._start_pending_preview()
             return
         if image is None or image.isNull():
             message = 'Не удалось получить первый кадр выбранного видео.'
@@ -3846,7 +3937,7 @@ class Library(glass.GlassWindow):
                 self.player.play()
             return
         if not self._preview_has_frame:
-            self._set_preview_image(image)
+            self._set_preview_image(image, native_size)
 
     def _stop_prefetch(self):
         self._thumbnail_timer.stop()
@@ -3946,13 +4037,15 @@ class Library(glass.GlassWindow):
         if pending is not None:
             self._run_prefetch(decode=pending and not self._prefetch_timer.isActive())
 
-    def _set_preview_image(self, image):
+    def _set_preview_image(self, image, native_size=None):
+        native_size = image.size() if native_size is None else native_size
+        image = compact_preview(image)
         self.preview_layer.set_image(image)
         selected = self.files.currentItem()
         if selected is not None and self._item_path(selected) == self.path:
             self._set_thumbnail_icon(selected, self.path, self._thumbnail_icon(image))
         self._preview_has_frame = True
-        self.crop_overlay.set_native_size(image.width(), image.height())
+        self.crop_overlay.set_native_size(native_size.width(), native_size.height())
         self.crop_overlay.set_active(True)
         self._update_crop_rect()
         if not self._has_started_playback and self._last_applied_seek_position < 0:
@@ -4208,6 +4301,9 @@ class Library(glass.GlassWindow):
 
         ffmpeg = self.owner.ffmpeg
         cfg = dict(self.owner.cfg)
+        hardware = cfg.get('video_encoder') if cfg.get('trim_hardware_encode') else ''
+        if self.owner.recorder.state != rec.IDLE or self.owner.recorder.finalizing:
+            hardware = ''
         self._trim_in_progress = True
         self._update_actions()
         status = 'Сохраняю обрезку…' if replace_original else 'Создаю копию клипа…'
@@ -4231,20 +4327,17 @@ class Library(glass.GlassWindow):
                     if crop_values:
                         x, y, w, h = crop_values
                         cmd += ['-vf', f'crop={w}:{h}:{x}:{y}']
-                    cmd += [
-                        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18',
-                        '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k',
-                        '-map_metadata', '0', '-movflags', '+faststart'
-                    ]
+                    result = core.encode_trim(
+                        cmd, tmp, core.capture_flags(cfg), hardware=hardware,
+                        audio_args=['-c:a', 'aac', '-b:a', '192k', '-map_metadata', '0',
+                                    '-movflags', '+faststart'])
                 else:
                     # Name-only copy: do not recompress the video or audio.
                     cmd += ['-map', '0', '-c', 'copy', '-map_metadata', '0', '-movflags', '+faststart']
-
-                cmd += ['-f', 'mp4', str(tmp)]
-                result = subprocess.run(
-                    cmd, capture_output=True, text=True, encoding='utf-8', errors='replace',
-                    creationflags=core.capture_flags(cfg)
-                )
+                    cmd += ['-f', 'mp4', str(tmp)]
+                    result = subprocess.run(
+                        cmd, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                        creationflags=core.capture_flags(cfg))
                 if result.returncode != 0 or not tmp.is_file() or tmp.stat().st_size <= 0:
                     details = (result.stderr or result.stdout or '').strip()
                     error = details.splitlines()[-1] if details else f'FFmpeg завершился с кодом {result.returncode}.'
@@ -4672,7 +4765,8 @@ class ReplayIndicator(W.QWidget):
 
     def _target_display(self):
         displays = self._display_targets()
-        index = self.monitor_index(self._monitor_id) if self._monitor_id else self._monitor
+        index = (next((i for i, identity in self._monitor_ids.items() if identity == self._monitor_id), None)
+                 if self._monitor_id else self._monitor)
         if index in displays:
             return index, *displays[index]
         primary = G.QGuiApplication.primaryScreen()
@@ -5975,6 +6069,9 @@ class Main(glass.GlassWindow):
         self.check(capture, 'Показывать курсор', 'draw_mouse')
         self.check_with_info(capture, 'Низкий приоритет FFmpeg', 'ffmpeg_low_priority',
                              'Снижает приоритет FFmpeg, чтобы он меньше мешал игре. Обработка и сохранение видео могут занимать больше времени.')
+        self.check_with_info(capture, 'Кодировать обрезку на GPU', 'trim_hardware_encode',
+                             'Использует аппаратный кодировщик захвата, если он доступен. '
+                             'При ошибке или во время записи экрана обрезка выполняется на процессоре.')
         indicator = self.group(layout, 'Индикатор мгновенного повтора')
         self.check(indicator, 'Показывать индикатор', 'show_replay_indicator')
         indicator_lock = self.check(indicator, 'Закрепить индикатор', 'indicator_locked')

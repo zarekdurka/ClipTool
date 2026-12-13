@@ -150,23 +150,37 @@ class _Source:
         if spool is not None:
             spool.write(t0, pcm, frames)
 
-    def render(self, start, end):
+    def render_blocks(self, start, end, block_frames):
+        """Render consecutive blocks using one snapshot of the sample timestamps."""
         import numpy as np
 
         n = max(round((end - start) * self.rate), 0)
-        out = np.zeros((n, self.channels), dtype=np.int16)
+        if not n:
+            return
+        blocks = [[] for _ in range((n + block_frames - 1) // block_frames)]
         with self.lock:
             items = list(self.chunks)
         frame_bytes = self.channels * 2
         for t0, pcm in items:
-            i0 = int(round((t0 - start) * self.rate))
-            s = max(0, -i0)
-            e = min(len(pcm) // frame_bytes, n - i0)
-            if e > s:
-                out[i0 + s:i0 + e] = np.frombuffer(
-                    pcm, dtype=np.int16, count=(e - s) * self.channels,
-                    offset=s * frame_bytes).reshape(-1, self.channels)
-        return out
+            i0 = round((t0 - start) * self.rate)
+            i1 = min(i0 + len(pcm) // frame_bytes, n)
+            left = max(i0, 0)
+            if left < i1:
+                packet = i0, i1, pcm
+                for block in range(left // block_frames, (i1 - 1) // block_frames + 1):
+                    blocks[block].append(packet)
+        del items
+        for index, packets in enumerate(blocks):
+            lo = index * block_frames
+            hi = min(lo + block_frames, n)
+            out = np.zeros((hi - lo, self.channels), dtype=np.int16)
+            for i0, i1, pcm in packets:
+                left, right = max(lo, i0), min(hi, i1)
+                out[left-lo:right-lo] = np.frombuffer(
+                    pcm, dtype=np.int16, count=(right-left) * self.channels,
+                    offset=(left-i0) * frame_bytes).reshape(-1, self.channels)
+            packets.clear()
+            yield lo, out
 
 
 def list_devices():
@@ -297,24 +311,29 @@ class AudioBuffer:
     def mute_system(self, start, end):
         """Вырезает отрезок из записи системного звука (чтобы в клип не попал писк ClipTool)."""
         now = time.time()
-        self._mute = [w for w in self._mute if w[1] > now - 300] + [(start, end)]
+        self._mute = [w for w in self._mute if w[1] > now - max(300, self.system.keep)] + [(start, end)]
 
-    def apply_mute(self, arr, start, rate):
+    def apply_mute(self, arr, start, rate, *, offset=0, total=None, windows=None):
         """Обнуляет в arr (кадры, каналы) отрезки из mute_system; края сглаживаем."""
         import numpy as np
 
-        for a, b in list(self._mute):
+        limit = offset + len(arr)
+        total = limit if total is None else total
+        for a, b in self._mute if windows is None else windows:
             i0 = max(int(round((a - start) * rate)), 0)
-            i1 = min(int(round((b - start) * rate)), len(arr))
+            i1 = min(int(round((b - start) * rate)), total)
             if i1 <= i0:
                 continue
             fade = min(int(0.01 * rate), (i1 - i0) // 2)
-            arr[i0:i1] = 0
-            if fade > 0 and i0 > 0:
+            left, right = max(i0, offset), min(i1, limit)
+            if left < right:
+                arr[left-offset:right-offset] = 0
+            left, right = max(i0 - fade, offset), min(i0, limit)
+            if left < right:
                 ramp = np.linspace(1.0, 0.0, fade, dtype=np.float32)[:, None]
-                lo = max(i0 - fade, 0)
-                seg = arr[lo:i0].astype(np.float32)
-                arr[lo:i0] = (seg * ramp[-len(seg):]).astype(np.int16)
+                seg = arr[left-offset:right-offset]
+                ramp_start = left - (i0 - fade)
+                seg[:] = (seg.astype(np.float32) * ramp[ramp_start:ramp_start + len(seg)]).astype(np.int16)
         return arr
 
     # ---- запись на диск для полной записи экрана ----
@@ -397,27 +416,26 @@ class AudioBuffer:
             res.append((name, p))
         return res
 
-    @staticmethod
-    def _write_wav(path, arr, rate):
-        with wave.open(path, "wb") as w:
-            w.setnchannels(arr.shape[1])
-            w.setsampwidth(2)
-            w.setframerate(rate)
-            w.writeframes(arr)
-
     def dump_wavs(self, folder, start, end):
-        """Сохраняет отрезок звука в wav-файлы (для проверки и для склейки)."""
+        """Write replay audio in blocks so a long clip needs no full PCM array."""
         res = []
-        if self.has_system:
-            p = os.path.join(folder, "system.wav")
-            arr = self.system.render(start, end)
-            self._write_wav(p, self.apply_mute(arr, start, self.system.rate), self.system.rate)
-            del arr
-            res.append(("system", p))
-        if self.has_mic:
-            p = os.path.join(folder, "mic.wav")
-            self._write_wav(p, self.mic.render(start, end), self.mic.rate)
-            res.append(("mic", p))
+        windows = tuple(w for w in self._mute if w[1] > start and w[0] < end)
+        for source, enabled in ((self.system, self.has_system), (self.mic, self.has_mic)):
+            if not enabled:
+                continue
+            path = os.path.join(folder, f"{source.name}.wav")
+            total = max(round((end - start) * source.rate), 0)
+            with wave.open(path, "wb") as wav:
+                wav.setnchannels(source.channels)
+                wav.setsampwidth(2)
+                wav.setframerate(source.rate)
+                wav.setnframes(total)
+                for offset, block in source.render_blocks(start, end, 5 * source.rate):
+                    if source is self.system:
+                        self.apply_mute(block, start, source.rate,
+                                        offset=offset, total=total, windows=windows)
+                    wav.writeframesraw(block)
+            res.append((source.name, path))
         return res
 
     def mux(self, video_in, video_out, clip_start, clip_end,

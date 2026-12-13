@@ -2,6 +2,13 @@
 from PySide6 import QtCore as C, QtGui as G, QtWidgets as W
 from math import cos, exp, sin, tau
 import ctypes
+from ctypes import wintypes
+
+
+class _WindowPos(ctypes.Structure):
+    _fields_ = [('hwnd', wintypes.HWND), ('after', wintypes.HWND),
+                ('x', ctypes.c_int), ('y', ctypes.c_int),
+                ('cx', ctypes.c_int), ('cy', ctypes.c_int), ('flags', wintypes.UINT)]
 
 
 def is_light():
@@ -261,6 +268,23 @@ class ResizeHandle(W.QWidget):
 class GlassWindow(W.QWidget):
     """Top-level canvas with a custom caption and native system move/resize."""
 
+    _sizing_left = False
+
+    def nativeEvent(self, event_type, message):
+        if event_type == b'windows_generic_MSG':
+            msg = wintypes.MSG.from_address(int(message))
+            if msg.message == 0x0214:  # WM_SIZING: left, top-left, bottom-left
+                self._sizing_left = msg.wParam in (1, 4, 7)
+            elif self._sizing_left and msg.message == 0x0046 and msg.lParam:
+                # WM_WINDOWPOSCHANGING: don't shift stale client pixels with the origin.
+                pos = _WindowPos.from_address(msg.lParam)
+                if not pos.flags & 0x0003:  # both moving and resizing
+                    pos.flags |= 0x0100  # SWP_NOCOPYBITS
+            elif self._sizing_left and msg.message == 0x0232:  # WM_EXITSIZEMOVE
+                self._sizing_left = False
+                self.update()
+        return super().nativeEvent(event_type, message)
+
     def __init__(self, rail_width):
         super().__init__(None, C.Qt.WindowType.Window | C.Qt.WindowType.FramelessWindowHint
                          | C.Qt.WindowType.WindowSystemMenuHint | C.Qt.WindowType.WindowMinMaxButtonsHint
@@ -300,10 +324,24 @@ class GlassWindow(W.QWidget):
         painter = G.QPainter(self)
         light = is_light()
         painter.fillRect(event.rect(), G.QColor('#fcfcfe' if light else '#20102f'))
-        self.artwork.draw(self, painter, light, square=True)
+        art = self.artwork
+        if (self._sizing_left and art.layer is not None
+                and art.key[1:] == (self.devicePixelRatioF(), light, True)):
+            # Scale only the background, keeping the navigation rail at fixed width.
+            old = art.key[0]
+            rail = min(art.rail_width, old.width(), self.width())
+            for x, width, source_width in ((0, rail, rail),
+                                           (rail, self.width() - rail, old.width() - rail)):
+                if width and source_width:
+                    dpr = art.layer.devicePixelRatioF()
+                    painter.drawPixmap(C.QRectF(x, 0, width, self.height()), art.layer,
+                                       C.QRectF(x * dpr, 0, source_width * dpr, old.height() * dpr))
+        else:
+            art.draw(self, painter, light, square=True)
         painter.end()
 
     def hideEvent(self, event):
+        self._sizing_left = False
         self.artwork.key = self.artwork.layer = None
         super().hideEvent(event)
 
