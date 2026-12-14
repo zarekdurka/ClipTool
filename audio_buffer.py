@@ -1,3 +1,4 @@
+from array import array
 import bisect
 import collections
 import math
@@ -30,6 +31,14 @@ class _Spool:
     _HEADER = struct.Struct("<4sII")
     _PACKET = struct.Struct("<dI")
 
+    def _init_offsets(self):
+        # Match the <dI timestamps and counts on disk. A long recording can
+        # exceed 32 bits of frame offsets even on a 32-bit Windows build.
+        self.ts = array("d")
+        self.pos = array("Q")
+        self.cnt = array("I")
+        self.frames = 0
+
     def __init__(self, path, rate, channels):
         self.path = str(path)
         self.rate = rate
@@ -42,8 +51,7 @@ class _Spool:
             self.index.flush()
         except OSError:
             self._close_index()
-        self.ts, self.pos, self.cnt = [], [], []
-        self.frames = 0
+        self._init_offsets()
         self.paused = False
         self.failed = False
         self.lock = threading.Lock()
@@ -73,7 +81,7 @@ class _Spool:
             sp.f = sp.index = None
             sp.lock = threading.Lock()
             sp.paused = sp.failed = False
-            sp.ts, sp.pos, sp.cnt, sp.frames = [], [], [], 0
+            sp._init_offsets()
             limit = size // (2 * channels)
             while sp.frames < limit:
                 packet = index.read(cls._PACKET.size)
@@ -133,9 +141,9 @@ class _Spool:
                 self.f.flush()
             i = bisect.bisect_left(self.ts, start - 0.5)
             j = bisect.bisect_left(self.ts, end)
-            items = list(zip(self.ts[i:j], self.pos[i:j], self.cnt[i:j]))
-        if not items:
-            return out
+            if i >= j:
+                return out
+            items = zip(self.ts[i:j], self.pos[i:j], self.cnt[i:j])
         with open(self.path, "rb") as rf:
             for t0, pos, cnt in items:
                 i0 = int(round((t0 - start) * self.rate))
@@ -201,14 +209,14 @@ class _Source:
         with self.lock:
             # Repeated packets (especially digital silence) share immutable bytes.
             # A full recording reads its own spool, with replay suspended.
-            if self.spool is None:
+            spool = self.spool
+            if spool is None:
                 if self.chunks and self.chunks[-1][1] == pcm:
                     pcm = self.chunks[-1][1]
                 self.chunks.append((t0, pcm))
             limit = now - self.keep
             while self.chunks and self.chunks[0][0] < limit:
                 self.chunks.popleft()
-        spool = self.spool
         if spool is not None:
             spool.write(t0, pcm, frames)
 
@@ -456,14 +464,33 @@ class AudioBuffer:
                     sp = _Spool(os.path.join(folder, f"{name}.pcm"), src.rate, src.channels)
                 except OSError:
                     continue
-                src.spool = sp
+                with src.lock:
+                    src.spool = sp
                 spools[name] = sp
         return spools
+
+    def release_replay_history(self, spools):
+        """Drop only pre-recording packets, after video output is confirmed."""
+        for src in (self.system, self.mic):
+            sp = spools.get(src.name)
+            with src.lock:
+                if sp is None or src.spool is not sp or sp.failed or sp.f is None:
+                    continue
+                old, src.chunks = src.chunks, collections.deque()
+            # A half-hour buffer can take several audio callbacks' worth of
+            # time to free. Yield the GIL between batches outside the audio lock.
+            batch = 2048
+            while len(old) > batch:
+                for _ in range(batch):
+                    old.popleft()
+                time.sleep(0.0005)
+            del old
 
     def detach_spool(self):
         """Перестаёт писать на диск (уже записанное остаётся в самих _Spool)."""
         for src in (self.system, self.mic):
-            sp, src.spool = src.spool, None
+            with src.lock:
+                sp, src.spool = src.spool, None
             if sp is not None:
                 sp.close()
 

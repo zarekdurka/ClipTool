@@ -69,6 +69,7 @@ class FullRecorder:
         self.capture_monitor_mode = None
         self.parts = []              # [(путь, момент окончания)]
         self.spools = {}
+        self._release_replay_pending = False
         self.proc = None
         self.part_path = None
         self.part_started = 0.0
@@ -100,6 +101,7 @@ class FullRecorder:
                 return False
             self.start_error = ""
             self._reset_session()
+            core.retry_temporary_gpu_paths()
             settings = capture_settings(self.cfg)
             self.capture_monitor_mode = settings["monitor_mode"]
             geometry = settings["height"], self.capture_monitor_mode
@@ -122,6 +124,7 @@ class FullRecorder:
             recovery.checkpoint(self.session, game, self.cfg)
             if self.audio is not None:
                 self.spools = self.audio.start_spool(self.session)
+                self._release_replay_pending = bool(self.spools)
             if not self._start_part():
                 self._discard_session()
                 return False
@@ -294,7 +297,14 @@ class FullRecorder:
         """Следит за ffmpeg: если он упал, пробует другой кодировщик или перезапускается."""
         next_check = time.monotonic() + 5
         warning = "Захват прервался раньше времени."
+        release = None
         while True:
+            if release is not None:
+                # A long replay can hold hundreds of MiB. Keep pause/stop
+                # responsive and check spool identity if the session changed.
+                audio, spools = release
+                release = None
+                audio.release_replay_history(spools)
             time.sleep(0.5)
             with self.lock:
                 if self.session != session or self.state == IDLE:
@@ -309,7 +319,13 @@ class FullRecorder:
                     except OSError:
                         warning = "Запись остановлена. Мало места на диске."
                         break
-                stalled = code is None and self.gpu_path and self._gpu_part_stalled()
+                stalled = False
+                if code is None and (self.gpu_path or self._release_replay_pending):
+                    # The same size probe confirms startup even on the CPU path.
+                    stalled = self._gpu_part_stalled() and self.gpu_path is not None
+                    if self._release_replay_pending and self.part_bytes:
+                        self._release_replay_pending = False
+                        release = self.audio, self.spools
                 if code is None and not stalled:
                     if not self.confirmed and time.time() - self.part_started > 10:
                         self.confirmed = True  # стабильно работает - запоминаем для повтора и записи
@@ -328,7 +344,7 @@ class FullRecorder:
                     self.log(f"[rec] ffmpeg остановился сам (код {code}) через {lived:.0f} с")
                 self._finish_part()
                 if self.gpu_path:
-                    core.disable_gpu_capture(self.gpu_path, self.log)
+                    core.disable_gpu_capture(self.gpu_path, self.log, failure_log=core.DATA / "ffmpeg_rec.log")
                     if self._start_part():
                         continue
                     self.log("[!] запись остановилась: ffmpeg не удалось перезапустить")

@@ -1,5 +1,6 @@
 ﻿import sys, os, ctypes, json, threading, time, subprocess, tempfile, winreg, hashlib, re, shutil
 from pathlib import Path
+from queue import Empty, SimpleQueue
 from ctypes import wintypes
 from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISREG
 
@@ -1976,7 +1977,7 @@ class CropOverlay(W.QWidget):
 class StillFrameBus(C.QObject):
     ready = C.Signal(int, object, object, str)  # token, image, native size, error
     thumbnail_ready = C.Signal(object, object)  # (row, path, mtime_ns), QImage or None on failed decode
-    thumbnails_finished = C.Signal()
+    thumbnails_finished = C.Signal(object)
 
 
 class FirstFrameCache:
@@ -2158,10 +2159,8 @@ class ThumbnailDecoder(C.QObject):
 
     def __init__(self, parent):
         super().__init__(parent)
-        from PySide6.QtMultimedia import QMediaPlayer
-        self.player = QMediaPlayer(self)
-        self.source = MediaFileSource(self.player)
-        self.player.mediaStatusChanged.connect(self._status_changed)
+        self.player = None
+        self.source = None
         self.requested.connect(self._start, C.Qt.ConnectionType.QueuedConnection)
         self.deadline = C.QTimer(self)
         self.deadline.setSingleShot(True)
@@ -2190,6 +2189,13 @@ class ThumbnailDecoder(C.QObject):
         if process.cancelled:
             deliver(None)
             return
+        # Most thumbnails come from disk or FFmpeg. Only allocate a fallback
+        # player on its first actual request, here on the GUI thread.
+        if self.player is None:
+            from PySide6.QtMultimedia import QMediaPlayer
+            self.player = QMediaPlayer(self)
+            self.source = MediaFileSource(self.player)
+            self.player.mediaStatusChanged.connect(self._status_changed)
         request = (process, deliver)
         self._request = request
         self._sink = QVideoSink(self)
@@ -2535,6 +2541,7 @@ class LibraryUndoNotice(W.QFrame):
 
 class Library(glass.GlassWindow):
     MAX_THUMBNAIL_ICONS = 48
+    THUMBNAIL_WORKERS = 3
 
     def __init__(self, owner):
         from PySide6.QtMultimedia import QAudioOutput
@@ -2547,9 +2554,9 @@ class Library(glass.GlassWindow):
         self._preview_jobs = 0  # at most one first-frame worker
         self._preview_pending = None
         self._frame_cache = FirstFrameCache()
-        self._prefetch_process = None
+        self._thumbnail_jobs = {}
         self._prefetch_decoding = False
-        self._thumbnail_decoder = None
+        self._thumbnail_decoders = []
         self._thumbnail_request = None
         self._thumbnail_items = {}
         self._thumbnail_failures = set()
@@ -2560,7 +2567,7 @@ class Library(glass.GlassWindow):
         self._preview_timer.timeout.connect(self._preview_timeout)
         self._prefetch_timer = C.QTimer(self)
         self._prefetch_timer.setSingleShot(True)
-        self._prefetch_timer.setInterval(130)
+        self._prefetch_timer.setInterval(75)
         self._prefetch_timer.timeout.connect(self._run_prefetch)
         self._selection_token = 0
         self._trim_in_progress = False
@@ -3554,9 +3561,11 @@ class Library(glass.GlassWindow):
         self.split.setEnabled(False)
         self._folder_refresh_timer.stop()
         self._stop_prefetch()
-        if self._thumbnail_decoder is not None:
-            self._thumbnail_decoder.deleteLater()
-            self._thumbnail_decoder = None
+        for decoder in self._thumbnail_decoders:
+            decoder.deleteLater()
+        self._thumbnail_decoders.clear()
+        for process in self._thumbnail_jobs:
+            self._thumbnail_jobs[process] = None
         if self.path and any(self.path.is_relative_to(path) for path in paths):
             self.select(None)
             self.player.setVideoOutput(None)
@@ -3948,20 +3957,23 @@ class Library(glass.GlassWindow):
         self._thumbnail_timer.stop()
         self._prefetch_timer.stop()
         self._thumbnail_request = None
-        if self._prefetch_process is not None:
-            self._prefetch_process.cancel()
-        if self._thumbnail_decoder is not None:
-            self._thumbnail_decoder.cancel()
+        self._cancel_thumbnail_jobs()
+
+    def _cancel_thumbnail_jobs(self):
+        for process, decoder in self._thumbnail_jobs.items():
+            process.cancel()
+            if decoder is not None:
+                decoder.cancel()
 
     def _run_prefetch(self, *, decode=True):
         """Read visible thumbnails off the GUI thread. Decode misses after scrolling stops."""
         if self._closed or self._deleting_folders or not self.files.isVisible() or not self.files.count():
             return
-        decode = (decode and not self._trim_in_progress and not self._preview_jobs and self._preview_pending is None
+        decode = (decode and not self._trim_in_progress
                   and self.player.playbackState() != self.player.PlaybackState.PlayingState)
-        if self._prefetch_process is not None:
+        if self._thumbnail_jobs:
             if not decode and self._prefetch_decoding:
-                self._prefetch_process.cancel()
+                self._cancel_thumbnail_jobs()
             self._thumbnail_request = bool(decode or self._thumbnail_request)
             return
 
@@ -3992,22 +4004,25 @@ class Library(glass.GlassWindow):
         if not requests:
             return
 
-        process = StillFrameProcess()
-        self._prefetch_process = process
+        queue = SimpleQueue()
+        for request in requests:
+            queue.put(request)
+        worker_count = min(len(requests), self.THUMBNAIL_WORKERS) if decode else 1
+        while decode and len(self._thumbnail_decoders) < worker_count:
+            self._thumbnail_decoders.append(ThumbnailDecoder(self))
         self._prefetch_decoding = decode
         ffmpeg = self.owner.ffmpeg
         flags = (getattr(subprocess, 'CREATE_NO_WINDOW', 0)
                  | getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0))
         cache = self._frame_cache
         bus = self._still_frame_bus
-        if decode and self._thumbnail_decoder is None:
-            self._thumbnail_decoder = ThumbnailDecoder(self)
-        decoder = self._thumbnail_decoder
 
-        def work():
+        def work(process, decoder):
             try:
-                for request in requests:
-                    if process.cancelled:
+                while not process.cancelled:
+                    try:
+                        request = queue.get_nowait()
+                    except Empty:
                         break
                     _, path, stamp = request
                     image = cache.thumbnail(path, stamp)
@@ -4015,11 +4030,11 @@ class Library(glass.GlassWindow):
                         if not decode:
                             continue
                         try:
-                            image = decoder.read(path, process)
-                            if image is None and not process.cancelled:
-                                image, _ = grab_first_frame(ffmpeg, path, process, flags, thumbnail=True)
+                            image, _ = grab_first_frame(ffmpeg, path, process, flags, thumbnail=True)
                         except (OSError, subprocess.TimeoutExpired):
                             image = None
+                        if image is None and not process.cancelled:
+                            image = decoder.read(path, process)
                         if image is not None and not process.cancelled:
                             cache.store(path, image, thumbnail=True, modified=stamp)
                     if not process.cancelled:
@@ -4028,15 +4043,31 @@ class Library(glass.GlassWindow):
                 pass  # The library can close while the worker is finishing.
             finally:
                 try:
-                    bus.thumbnails_finished.emit()
+                    bus.thumbnails_finished.emit(process)
                 except RuntimeError:
                     pass
 
-        threading.Thread(target=work, name='ClipTool-thumbnails', daemon=True).start()
+        for index in range(worker_count):
+            process = StillFrameProcess()
+            decoder = self._thumbnail_decoders[index] if decode else None
+            self._thumbnail_jobs[process] = decoder
+            worker = threading.Thread(target=work, args=(process, decoder),
+                                      name='ClipTool-thumbnails', daemon=True)
+            try:
+                worker.start()
+            except RuntimeError:
+                self._thumbnail_jobs.pop(process)
+        if not self._thumbnail_jobs:
+            self._prefetch_decoding = False
 
-    def _thumbnail_batch_finished(self):
-        self._prefetch_process = None
+    def _thumbnail_batch_finished(self, process):
+        self._thumbnail_jobs.pop(process, None)
+        if self._thumbnail_jobs:
+            return
         self._prefetch_decoding = False
+        if self._closed:
+            self._release_if_closed()
+            return
         pending = self._thumbnail_request
         self._thumbnail_request = None
         if pending is not None:
@@ -4370,7 +4401,7 @@ class Library(glass.GlassWindow):
 
     def _release_if_closed(self):
         if (self._closed and self.owner.library is self
-                and not (self._trim_in_progress or self._preview_jobs > 0)):
+                and not (self._trim_in_progress or self._preview_jobs or self._thumbnail_jobs)):
             W.QApplication.instance().removeEventFilter(self)
             self.player.setVideoOutput(None)
             self.player.setAudioOutput(None)
@@ -4379,8 +4410,8 @@ class Library(glass.GlassWindow):
 
     def closeEvent(self, e):
         self._closed = True
+        self._stop_prefetch()
         self._commit_deletions()
-        self._thumbnail_timer.stop()
         self._folder_refresh_timer.stop()
         watching = self._folder_watcher.directories()
         if watching:
@@ -4388,7 +4419,6 @@ class Library(glass.GlassWindow):
         self._seek_timer.stop()
         self._prime_timeout.stop()
         self._preview_timer.stop()
-        self._stop_prefetch()
         self._preview_pending = None
         if self._preview_process is not None:
             self._preview_process.cancel()

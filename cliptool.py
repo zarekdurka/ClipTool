@@ -678,17 +678,21 @@ def _multi_layout(selected, rects, height):
     if all(valid_rects):
         max_h = max(r[3] for r in valid_rects)
         scale_factor = height / max_h
-        sizes = []
+        def scaled(value):
+            return round(value * scale_factor / 2) * 2
+
+        lefts = {r[0] for r in valid_rects}
+        tops = {r[1] for r in valid_rects}
+        min_x, min_y = min(lefts), min(tops)
+        sizes, positions = [], []
         for x, y, w, h in valid_rects:
-            sw = max(2, int(round(w * scale_factor / 2)) * 2)
-            sh = max(2, int(round(h * scale_factor / 2)) * 2)
-            sizes.append((sw, sh))
-        min_x = min(r[0] for r in valid_rects)
-        min_y = min(r[1] for r in valid_rects)
-        positions = []
-        for r in valid_rects:
-            positions.append((int(round((r[0] - min_x) * scale_factor / 2)) * 2,
-                              int(round((r[1] - min_y) * scale_factor / 2)) * 2))
+            left, top = scaled(x - min_x), scaled(y - min_y)
+            # Round shared edges just once. Independently rounding each width
+            # can introduce a gap or overlap and force an unnecessary black fill.
+            sw = scaled(x + w - min_x) - left if x + w in lefts else scaled(w)
+            sh = scaled(y + h - min_y) - top if y + h in tops else scaled(h)
+            sizes.append((max(2, sw), max(2, sh)))
+            positions.append((left, top))
     else:
         sizes = [(0, height) for _ in selected]
         positions = None  # Use FFmpeg's dynamic output-width expressions.
@@ -839,8 +843,41 @@ def _wgc_supports_dup_frames(ffmpeg):
         return False
 
 
-# Remember driver/filter failures for the life of this process, across replay and recording.
-_failed_gpu_paths = set()
+# A single capture may try several paths. Never re-enable one in its retry loop.
+# Permanent driver/filter errors are skipped for the lifetime of the process.
+_failed_gpu_paths = {}
+_gpu_failure_lock = threading.Lock()
+_GPU_RETRY_DELAY = 10.0
+
+
+def _temporary_capture_failure(path):
+    if path is None:
+        return False
+    try:
+        with open(path, "rb") as stream:
+            size = stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, size - 16384))
+            # Logs may contain several runs. Inspect only the last FFmpeg run.
+            _, header, output = stream.read().rpartition(b"\n--- ")
+    except OSError:
+        return False
+    if not header:
+        return False
+    errors = output.partition(b"\n")[2].lower()
+    return any(marker in errors for marker in (
+        b"desktop duplication access denied", b"dxgi_error_access_lost",
+        b"dxgi_error_session_disconnected", b"dxgi_error_not_currently_available",
+        b"887a0026", b"887a0028", b"887a0022",
+    ))
+
+
+def retry_temporary_gpu_paths():
+    """Called only for a new replay/recording session, never on a timer."""
+    with _gpu_failure_lock:
+        now = time.monotonic()
+        for key, retry_at in list(_failed_gpu_paths.items()):
+            if retry_at is not None and now >= retry_at:
+                del _failed_gpu_paths[key]
 
 
 def _capture_binaries(ffmpeg):
@@ -1085,11 +1122,11 @@ def capture_log_line(cmd, gpu_path):
     return f"{route} | {encoder} | {fps} fps, {bitrate} | {cmd[0]} | {graph}"
 
 
-def disable_gpu_capture(key, log=print):
+def disable_gpu_capture(key, log=print, *, failure_log=None):
     if key is not None:
-        # The same adapter/driver failure is unlikely to change with the FFmpeg binary.
-        # Mark the exact attempt so another route/build can still recover.
-        _failed_gpu_paths.add(key)
+        temporary = _temporary_capture_failure(failure_log)
+        with _gpu_failure_lock:
+            _failed_gpu_paths[key] = time.monotonic() + _GPU_RETRY_DELAY if temporary else None
         log(f"[~] {key[-1]} недоступен, пробую следующий тракт захвата")
 
 
@@ -1187,6 +1224,8 @@ class Recorder:
         with self.save_lock:
             if self.stop_flag:
                 return
+            if self.launches == 0:
+                retry_temporary_gpu_paths()
             self.last_clip_end = None
             self.started = time.time()
             self.capture_state = "starting" if self.launches == 0 else "restarting"
@@ -1322,7 +1361,7 @@ class Recorder:
             stall_limit = SEGMENT_STALL_SECONDS if self.had_segments else CAPTURE_STARTUP_SECONDS
             if self.proc and self.proc.poll() is not None:
                 if self.gpu_path:
-                    disable_gpu_capture(self.gpu_path)
+                    disable_gpu_capture(self.gpu_path, failure_log=LOG_PATH)
                     self.start_ffmpeg()
                     continue
                 # ffmpeg падает сразу после запуска: чаще всего для текущего кодировщика
