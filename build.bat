@@ -41,6 +41,7 @@ for %%E in (h264_nvenc hevc_nvenc h264_amf h264_qsv libx264) do (
 if not exist "ffmpeg-multi-gpu\ffmpeg.exe" goto :ff_fail
 "ffmpeg-multi-gpu\ffmpeg.exe" -hide_banner -filters 2>nul | findstr /c:"cliptool_d3d11_stack" >nul
 if errorlevel 1 goto :ff_fail
+if not exist "capture-wgc\ClipToolCapture.exe" goto :ff_fail
 goto :ff_ready
 
 :ff_fail

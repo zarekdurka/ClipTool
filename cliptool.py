@@ -489,7 +489,7 @@ def _ffmpeg_running():
             for _ in range(20000):  # запас от бесконечного цикла, процессов столько не бывает
                 if not ok:
                     return False
-                if entry.szExeFile.lower() == "ffmpeg.exe":
+                if entry.szExeFile.lower() in ("ffmpeg.exe","cliptoolcapture.exe"):
                     return True
                 ok = k.Process32NextW(snap, ctypes.byref(entry))
             return True
@@ -503,7 +503,7 @@ def kill_old_ffmpeg():
     """Закрывает только свои зависшие ffmpeg (те, что пишут в буфер ClipTool)."""
     if not _ffmpeg_running():
         return  # ffmpeg нет вообще - PowerShell (1-3 секунды) не нужен
-    script = ("Get-CimInstance Win32_Process -Filter \"Name='ffmpeg.exe'\" | "
+    script = ("Get-CimInstance Win32_Process -Filter \"Name='ffmpeg.exe' OR Name='ClipToolCapture.exe'\" | "
               "Where-Object { $_.CommandLine -like '*ClipTool_buffer*' } | "
               "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }")
     try:
@@ -517,9 +517,9 @@ def kill_old_rec_ffmpeg():
     """При старте закрывает ffmpeg полной записи, оставшийся от аварийно закрытой программы."""
     if not _ffmpeg_running():
         return
-    script = ("Get-CimInstance Win32_Process -Filter \"Name='ffmpeg.exe'\" | "
+    script = ("Get-CimInstance Win32_Process -Filter \"Name='ffmpeg.exe' OR Name='ClipToolCapture.exe'\" | "
               "Where-Object { $_.CommandLine -like '*ClipTool_rec*' -and "
-              "($_.CommandLine -like '*ddagrab*' -or $_.CommandLine -like '*gfxcapture*') } | "
+              "($_.CommandLine -like '*cliptool_wgc*' -or $_.CommandLine -like '*ddagrab*' -or $_.CommandLine -like '*gfxcapture*') } | "
               "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }")
     try:
         subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
@@ -867,7 +867,8 @@ def _temporary_capture_failure(path):
     return any(marker in errors for marker in (
         b"desktop duplication access denied", b"dxgi_error_access_lost",
         b"dxgi_error_session_disconnected", b"dxgi_error_not_currently_available",
-        b"887a0026", b"887a0028", b"887a0022",
+        b"0x80070005", b"first frame timeout", b"display disconnected", b"display resized",
+        b"clock discontinuity", b"887a0026", b"887a0028", b"887a0022",
     ))
 
 
@@ -1002,6 +1003,13 @@ def build_gpu_capture_cmd(ffmpeg, c, enc_name, enc_args, output_args):
     """Select a GPU path and provide a key for trying the next route on failure."""
     if os.environ.get("CLIPTOOL_GPU_CAPTURE") == "0":
         return None, None
+    import capture_wgc
+    try:
+        candidate, key = capture_wgc.build(sys.modules[__name__], c, enc_name, enc_args, output_args)
+        if candidate:
+            return candidate, key
+    except (OSError, ValueError, TypeError, IndexError, KeyError, ArithmeticError):
+        pass
     selected = parse_monitor_selection(str(c.get("monitor_mode", "0")))
     if len(selected) > 1:
         return _build_multi_capture_cmd(ffmpeg, c, enc_name, enc_args, output_args, selected)
@@ -1116,7 +1124,7 @@ def capture_log_line(cmd, gpu_path):
         route = "DXGI + CPU copy/scale"
     else:
         route = "DXGI/D3D11 direct"
-    graph = " ; ".join(arg for arg in cmd if arg.startswith(("ddagrab=", "gfxcapture=")))
+    graph = " ; ".join(arg for arg in cmd if arg.startswith(("ddagrab=", "gfxcapture=", "cliptool_wgc=")))
     fps = cmd[cmd.index("-r") + 1]
     bitrate = cmd[cmd.index("-b:v") + 1]
     return f"{route} | {encoder} | {fps} fps, {bitrate} | {cmd[0]} | {graph}"
@@ -1260,6 +1268,8 @@ class Recorder:
                     log.flush()
                     try:
                         self.proc = launch_capture(cmd, log, self.cfg)
+                        import cliptool_recovery
+                        cliptool_recovery.bind_encoder(self.proc)
                     except OSError as exc:
                         if self.gpu_path is None:
                             raise

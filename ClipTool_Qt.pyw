@@ -5575,7 +5575,9 @@ def diagnostic_rows(owner, geometry=None):
             width = max(x + w for (x, _), (w, _) in zip(positions, sizes))
             height = max(y + h for (_, y), (_, h) in zip(positions, sizes))
             geometry[key] = f'{width} × {height}'
-    return [('Режим', state), ('Кодировщик', encoder),
+    route = ('WGC / D3D11' if any(a.startswith('cliptool_wgc=') for a in cmd)
+             else 'Стандартный' if live else '—')
+    return [('Режим', state), ('Захват', route), ('Кодировщик', encoder),
             ('Целевое разрешение', geometry[key]),
             ('Битрейт в настройках', br + ' кбит/с'),
             ('Заданный FPS', fps), ('Средний FPS кодирования', current),

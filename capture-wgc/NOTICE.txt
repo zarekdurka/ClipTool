@@ -1,0 +1,1 @@
+ClipToolCapture is a modified FFmpeg 8.0.1 (LGPL 2.1 or later) with a ClipTool WGC filter. See the accompanying experimental source kit and https://ffmpeg.org/ .
