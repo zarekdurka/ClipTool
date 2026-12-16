@@ -535,93 +535,75 @@ class SettingsEdgeFade(W.QWidget):
         self._area = area
         self._top = top
         self._blur = blur
-        self._strength = self._target_strength = 0.0
-        self._transition = C.QVariantAnimation(self)
-        self._transition.setDuration(140)
-        self._transition.setEasingCurve(C.QEasingCurve.Type.OutCubic)
-        self._transition.valueChanged.connect(self._apply_strength)
+        self._strength = 0.0
         self.setAttribute(C.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.hide()
 
-    def set_strength(self, strength, *, immediate=False):
-        if immediate or strength > self._strength:
-            self._transition.stop()
-            self._target_strength = strength
-            self._apply_strength(strength)
-            return
-        if strength != self._target_strength:
-            self._target_strength = strength
-            with C.QSignalBlocker(self._transition):
-                self._transition.stop()
-                self._transition.setStartValue(self._strength)
-                self._transition.setEndValue(strength)
-                self._transition.setCurrentTime(0)
-            self._transition.start()
-        self.update()
-
-    def _apply_strength(self, strength):
+    def set_strength(self, strength):
         self._strength = strength
-        self.setVisible(strength > 0)
-        if strength > 0:
-            self.raise_()
+        if strength <= 0:
+            self.hide()
+        else:
+            if self.isHidden():
+                self.show()
+                self.raise_()
             self.update()
 
-    def _gradient(self, start, middle, end):
+    def _gradient(self, stops):
         edge, inside = (0, self.height()) if self._top else (self.height(), 0)
         gradient = G.QLinearGradient(0, edge, 0, inside)
-        gradient.setColorAt(0, start)
-        gradient.setColorAt(.63, middle)
-        gradient.setColorAt(1, end)
+        for offset, alpha in stops:
+            gradient.setColorAt(offset, G.QColor(0, 0, 0, alpha))
         return gradient
 
     def paintEvent(self, event):
         page = self._area.widget()
-        if page is None:
+        if page is None or self._strength <= 0 or self.size().isEmpty():
             return
 
-        background = W.QApplication.palette().color(G.QPalette.ColorRole.Window)
-        if not self._blur:
-            middle = G.QColor(background)
-            middle.setAlpha(92)
-            clear = G.QColor(background)
-            clear.setAlpha(0)
-            painter = G.QPainter(self)
-            painter.setOpacity(self._strength)
-            painter.fillRect(self.rect(), self._gradient(background, middle, clear))
-            painter.end()
-            return
-        position = page.mapFrom(self.parentWidget(), self.pos())
-        source = C.QRect(position, self.size())
+        # Sample only the edge strip. Match the glass underneath, including
+        # the highlight in the corner, instead of painting a flat rectangle.
+        window = self.window()
+        layer = getattr(getattr(window, 'artwork', None), 'layer', None)
         ratio = self.devicePixelRatioF()
-        sample = G.QImage((C.QSizeF(self.size()) * ratio).toSize(),
-                          G.QImage.Format.Format_ARGB32_Premultiplied)
-        sample.setDevicePixelRatio(ratio)
-        sample.fill(background)
-        page.render(sample, C.QPoint(), G.QRegion(source))
+        size = (C.QSizeF(self.size()) * ratio).toSize()
+        fmt = G.QImage.Format.Format_ARGB32_Premultiplied
+        backdrop = G.QImage(size, fmt)
+        backdrop.setDevicePixelRatio(ratio)
+        backdrop.fill(W.QApplication.palette().color(G.QPalette.ColorRole.Window))
+        if layer is not None:
+            painter = G.QPainter(backdrop)
+            painter.drawPixmap(-self.mapTo(window, C.QPoint()), layer)
+            painter.end()
 
-        mode = C.Qt.TransformationMode.SmoothTransformation
-        blurred = sample.scaled(max(1, self.width() // 4), max(1, self.height() // 4), mode=mode)
-        blurred = blurred.scaled(sample.size(), mode=mode)
-        blurred.setDevicePixelRatio(ratio)
+        if self._blur:
+            sample = backdrop.copy()
+            source = C.QRect(page.mapFrom(self.parentWidget(), self.pos()), self.size())
+            page.render(sample, C.QPoint(), G.QRegion(source), W.QWidget.RenderFlag.DrawChildren)
+            small = sample.scaled(max(1, self.width() // 5), max(1, self.height() // 5),
+                                  mode=C.Qt.TransformationMode.SmoothTransformation)
+            # Let the outermost pixels match the background exactly.
+            mask = G.QPainter(small)
+            mask.scale(small.width() / (ratio * self.width()), small.height() / (ratio * self.height()))
+            mask.setCompositionMode(G.QPainter.CompositionMode.CompositionMode_DestinationIn)
+            mask.fillRect(self.rect(), self._gradient(((0, 0), (.1, 0), (.38, 155), (.7, 255), (1, 255))))
+            mask.end()
+            painter = G.QPainter(backdrop)
+            painter.setRenderHint(G.QPainter.RenderHint.SmoothPixmapTransform)
+            painter.setOpacity(.72)
+            painter.drawImage(self.rect(), small)
+            painter.end()
 
-        painter = G.QPainter(blurred)
+        falloff = (((0, 255), (.22, 243), (.55, 121), (.82, 23), (1, 0)) if self._blur
+                   else ((0, 255), (.63, 92), (1, 0)))
+        painter = G.QPainter(backdrop)
         painter.setCompositionMode(G.QPainter.CompositionMode.CompositionMode_DestinationIn)
-        painter.fillRect(self.rect(), self._gradient(
-            G.QColor(0, 0, 0, 175), G.QColor(0, 0, 0, 60), G.QColor(0, 0, 0, 0),
-        ))
+        painter.fillRect(self.rect(), self._gradient(falloff))
         painter.end()
 
-        middle = G.QColor(background)
-        middle.setAlpha(155)
-        clear = G.QColor(background)
-        clear.setAlpha(0)
         painter = G.QPainter(self)
         painter.setOpacity(self._strength)
-        painter.drawImage(C.QPoint(), blurred)
-        painter.setOpacity(min(1.0, self._strength / 0.55))
-        cover = self._gradient(background, middle, clear)
-        cover.setColorAt(.06, background)
-        painter.fillRect(self.rect(), cover)
+        painter.drawImage(self.rect(), backdrop)
         painter.end()
 
 
@@ -631,9 +613,44 @@ class SettingsScrollArea(W.QScrollArea):
         self._top_fade = SettingsEdgeFade(self, True, blur=blur)
         self._bottom_fade = SettingsEdgeFade(self, False, blur=blur)
         self.setVerticalScrollBar(AccentScrollBar(self))
+        bar = self.verticalScrollBar()
+        self._wheel_scroll = C.QPropertyAnimation(bar, b'value', self)
+        self._wheel_scroll.setDuration(145)
+        self._wheel_scroll.setEasingCurve(C.QEasingCurve.Type.OutCubic)
+        bar.sliderPressed.connect(self._wheel_scroll.stop)
+        bar.actionTriggered.connect(self._wheel_scroll.stop)
+        bar.rangeChanged.connect(self._wheel_scroll.stop)
+        bar.valueChanged.connect(self._layout_fades)
+        bar.rangeChanged.connect(self._layout_fades)
         self.viewport().installEventFilter(self)
-        self.verticalScrollBar().valueChanged.connect(self._layout_fades)
-        self.verticalScrollBar().rangeChanged.connect(self._layout_fades)
+
+    def wheelEvent(self, event):
+        bar = self.verticalScrollBar()
+        motion = self._wheel_scroll
+        delta = event.angleDelta().y()
+        if (event.pixelDelta().y() or event.phase() != C.Qt.ScrollPhase.NoScrollPhase
+                or not delta or bar.isSliderDown() or bar.maximum() <= bar.minimum()):
+            motion.stop()
+            return super().wheelEvent(event)
+
+        lines = W.QApplication.wheelScrollLines()
+        step = bar.pageStep() if lines < 0 else min(bar.pageStep(), lines * SETTINGS_CONTROL_HEIGHT)
+        current = bar.value()
+        running = motion.state() == C.QAbstractAnimation.State.Running
+        # Accumulate fast notches, but reverse immediately at the visible position.
+        origin = motion.endValue() if running and (motion.endValue() - current) * delta < 0 else current
+        target = max(bar.minimum(), min(origin - round(delta * step / 120), bar.maximum()))
+        if not running or target != motion.endValue():
+            motion.stop()
+            if target != current:
+                motion.setStartValue(current)
+                motion.setEndValue(target)
+                motion.start()
+        event.accept()
+
+    def hideEvent(self, event):
+        self._wheel_scroll.stop()
+        super().hideEvent(event)
 
     def eventFilter(self, obj, event):
         if obj is self.viewport() and event.type() in (
@@ -643,11 +660,11 @@ class SettingsScrollArea(W.QScrollArea):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self._layout_fades(immediate=True)
+        self._layout_fades()
 
-    def _layout_fades(self, *_, immediate=False):
+    def _layout_fades(self, *_):
         viewport = self.viewport()
-        height = min(72, viewport.height() // 3)
+        height = min(48, viewport.height() // 5)
         bar = self.verticalScrollBar()
         edges = (
             (self._top_fade, 0, bar.value() - bar.minimum()),
@@ -655,8 +672,9 @@ class SettingsScrollArea(W.QScrollArea):
         )
         for fade, y, distance in edges:
             fade.setGeometry(0, y, viewport.width(), height)
-            strength = min(1.0, max(0.55, distance / 80.0)) if height and distance else 0.0
-            fade.set_strength(strength, immediate=immediate or not self.isVisible())
+            # Tie the transition to the actual scroll position, also during a drag.
+            reveal = min(1.0, max(0, distance) / max(1, height * .6))
+            fade.set_strength(reveal * reveal * (3 - 2 * reveal))
 
 
 def configure_rounded_dropdown(popup):
@@ -2201,7 +2219,9 @@ class ThumbnailDecoder(C.QObject):
         self._sink = QVideoSink(self)
         self._sink.videoFrameChanged.connect(self._receive)
         self.player.setVideoSink(self._sink)
-        self.deadline.start(450)
+        # A cold Qt decoder can take longer than 450 ms with several requests
+        # in flight. Navigation and closing still cancel it immediately.
+        self.deadline.start(1200)
         if self.source.open(path):
             self.player.play()
         else:
@@ -3051,9 +3071,6 @@ class Library(glass.GlassWindow):
         if not image.isNull():
             self._stop_preview_priming()
             self._set_preview_image(image)
-            if self._preview_pending is not None:
-                self._preview_timer.stop()
-                self._start_pending_preview(image)
 
     def _update_crop_rect(self):
         showing_preview = self.video_stack.currentWidget() is self.preview_layer
@@ -3822,8 +3839,8 @@ class Library(glass.GlassWindow):
         return player
 
     def select(self, item, *_):
-        # Selection displays a single still frame. A cold selection lets the
-        # already loaded player deliver one muted frame before using FFmpeg.
+        # A selection only needs a still. Starting playback here leaves the
+        # entire decoder and its frame queue allocated while the user browses.
         self._selection_token += 1
         self._preview_pending = None
         self._preview_timer.stop()
@@ -3876,18 +3893,9 @@ class Library(glass.GlassWindow):
     def _preview_timeout(self):
         if self._preview_pending is None or self._closed:
             return
-        if self._priming_first_frame:
-            self._stop_preview_priming()
-        elif (self._preview_timer.interval() == 30 and not self._has_started_playback
-              and self._last_applied_seek_position < 0
-              and self.player.mediaStatus() != self.player.MediaStatus.InvalidMedia):
-            self._preview_timer.start(180)
-            self._priming_first_frame = True
-            self.player.play()
-            return
         self._start_pending_preview()
 
-    def _start_pending_preview(self, first_frame=None):
+    def _start_pending_preview(self):
         # Keep only the newest selection while a cancelled decode is unwinding.
         if self._closed or self._preview_pending is None or self._preview_jobs:
             return
@@ -3905,14 +3913,7 @@ class Library(glass.GlassWindow):
             image, error = None, ''
             native_size = None
             try:
-                if process.cancelled:
-                    pass
-                elif first_frame is not None:
-                    image = first_frame
-                    native_size = image.size()
-                    cache.store(selected_path, image)
-                    image = compact_preview(image)
-                else:
+                if not process.cancelled:
                     image, native_size = cache.load(selected_path)
                     if image is None and not process.cancelled:
                         image, error = grab_first_frame(ffmpeg, selected_path, process, flags)
@@ -5045,7 +5046,8 @@ def tray_icons(vibe="dark"):
     outline = '#dbd4ec' if light else '#453a5b'
     warning = '#d69718' if light else '#f0b429'
     colors = dict(on='#8255e7', saved='#8255e7', off='#b1a6c6' if light else '#605a74',
-                  rec='#dc3741' if light else '#ef4444', paused=warning, saving=warning)
+                  rec='#dc3741' if light else '#ef4444', paused=warning, saving=warning,
+                  recovering=warning)
     result = {}
     for state, color in colors.items():
         pixmap = G.QPixmap(64, 64)
@@ -5519,6 +5521,7 @@ def diagnostic_rows(owner, geometry=None):
     else:
         state = {'off': 'Захват выключен', 'starting': 'Подготовка повтора',
                  'recording': 'Мгновенный повтор', 'restarting': 'Перезапуск повтора',
+                 'waiting': 'Ожидание рабочего стола',
                  'error': 'Ошибка захвата'}.get(owner.engine.capture_state(), 'Ожидание')
     proc = getattr(source, 'proc', None)
     live = proc is not None and proc.poll() is None
@@ -6850,6 +6853,9 @@ class Main(glass.GlassWindow):
         if recorder is None or recorder.stop_flag:
             self.bus.event.emit('clip_result', ('Захват не запущен', False, True))
             return
+        if recorder.capture_state == 'waiting':
+            self.bus.event.emit('clip_result', ('Ожидаю доступа к рабочему столу', False, True))
+            return
         if not recorder.save_lock.acquire(blocking=False):
             if self.cfg.get('save_notify', 'both') in ('popup', 'both'):
                 self.clip_toast.display('Предыдущий клип ещё сохраняется', ms=2500)
@@ -7033,7 +7039,12 @@ class Main(glass.GlassWindow):
         else:
             capture = self.engine.capture_state()
             key = 'on' if capture == 'recording' else 'off'
-            caption = {'starting': 'готовлю буфер', 'restarting': 'восстанавливаю захват', 'error': 'ошибка захвата', 'stopped': 'захват остановлен', 'off': 'захват выключен'}.get(capture, f"повтор включён (последние {self.cfg.get('clip_seconds', 30)} с)")
+            if capture in ('starting', 'restarting', 'waiting'):
+                key = 'recovering'
+            caption = {'starting': 'готовлю буфер', 'restarting': 'восстанавливаю захват',
+                       'waiting': 'ожидаю доступа к рабочему столу', 'error': 'ошибка захвата',
+                       'stopped': 'захват остановлен', 'off': 'захват выключен'}.get(
+                           capture, f"повтор включён (последние {self.cfg.get('clip_seconds', 30)} с)")
             title = 'ClipTool: ' + caption
         if key != self._tray_key:
             self.tray.setIcon(self._tray_icons[key])
@@ -7073,7 +7084,9 @@ class Main(glass.GlassWindow):
             self.status.setText(f'Запись: {self.recorder.elapsed():.0f} с' + (' · пауза' if state == rec.PAUSED else ''))
         else:
             capture = self.engine.capture_state()
-            st = {'recording': 'работает', 'starting': 'подготовка', 'stopped': 'выключен', 'restarting': 'восстановление', 'error': 'ошибка'}.get(capture, capture)
+            st = {'recording': 'работает', 'starting': 'подготовка', 'stopped': 'выключен',
+                  'waiting': 'ожидание рабочего стола', 'restarting': 'восстановление',
+                  'error': 'ошибка'}.get(capture, capture)
             self.status.setText('Мгновенный повтор: ' + st + ' · ' + self.engine.audio_status)
 
     def handle_event(self, k, v):

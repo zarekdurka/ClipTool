@@ -165,6 +165,7 @@ class _Source:
         self.name = name
         self.keep = keep_seconds
         self.chunks = collections.deque()
+        self._buffered_bytes = 0
         self.lock = threading.Lock()
         self.rate = 48000
         self.channels = 2
@@ -178,6 +179,8 @@ class _Source:
         # PortAudio delivers immutable bytes, which both buffers can use directly.
         pcm = data if isinstance(data, bytes) else bytes(data)
         frames = len(pcm) // (2 * self.channels)
+        if not frames:
+            return
         dur = frames / self.rate
         now = time.time()
         adc = time_info.get("input_buffer_adc_time") if time_info else 0.0
@@ -203,6 +206,10 @@ class _Source:
         else:
             # устройство/драйвер не отдаёт метки PortAudio - работаем по-старому
             t0 = now - dur
+        # A discontinuity after sleep can put a packet far in the future.
+        # One such packet at the head must not pin the entire replay history.
+        if not now - self.keep <= t0 <= now + 0.05:
+            t0 = now - dur
         if abs(t0 - self.last_end) < 0.05:  # убираем дрожание таймера
             t0 = self.last_end
         self.last_end = t0 + dur
@@ -214,9 +221,12 @@ class _Source:
                 if self.chunks and self.chunks[-1][1] == pcm:
                     pcm = self.chunks[-1][1]
                 self.chunks.append((t0, pcm))
+                self._buffered_bytes += len(pcm)
             limit = now - self.keep
-            while self.chunks and self.chunks[0][0] < limit:
-                self.chunks.popleft()
+            # Independent of the wall clock, allow one packet of rounding.
+            max_bytes = self.keep * self.rate * self.channels * 2 + len(pcm)
+            while self.chunks and (self.chunks[0][0] < limit or self._buffered_bytes > max_bytes):
+                self._buffered_bytes -= len(self.chunks.popleft()[1])
         if spool is not None:
             spool.write(t0, pcm, frames)
 
@@ -477,6 +487,7 @@ class AudioBuffer:
                 if sp is None or src.spool is not sp or sp.failed or sp.f is None:
                     continue
                 old, src.chunks = src.chunks, collections.deque()
+                src._buffered_bytes = 0
             # A half-hour buffer can take several audio callbacks' worth of
             # time to free. Yield the GIL between batches outside the audio lock.
             batch = 2048

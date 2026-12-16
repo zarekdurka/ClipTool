@@ -850,6 +850,19 @@ _gpu_failure_lock = threading.Lock()
 _GPU_RETRY_DELAY = 10.0
 
 
+def _replay_desktop_ready():
+    """Only probe when starting/recovering. Never switch to a protected desktop."""
+    api = ctypes.WinDLL("user32", use_last_error=True)
+    api.OpenInputDesktop.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+    api.OpenInputDesktop.restype = wt.HANDLE
+    api.CloseDesktop.argtypes = [wt.HANDLE]
+    desktop = api.OpenInputDesktop(0, False, 0x0001)  # DESKTOP_READOBJECTS
+    if not desktop:
+        return ctypes.get_last_error() != 5  # Only wait on ERROR_ACCESS_DENIED.
+    api.CloseDesktop(desktop)
+    return True
+
+
 def _temporary_capture_failure(path):
     if path is None:
         return False
@@ -858,22 +871,25 @@ def _temporary_capture_failure(path):
             size = stream.seek(0, os.SEEK_END)
             stream.seek(max(0, size - 16384))
             # Logs may contain several runs. Inspect only the last FFmpeg run.
-            _, header, output = stream.read().rpartition(b"\n--- ")
+            tail = stream.read()
+            _, header, output = tail.rpartition(b"\n--- ")
     except OSError:
         return False
-    if not header:
+    if not header and size <= len(tail):
         return False
-    errors = output.partition(b"\n")[2].lower()
+    errors = (output.partition(b"\n")[2] if header else tail).lower()
     return any(marker in errors for marker in (
         b"desktop duplication access denied", b"dxgi_error_access_lost",
         b"dxgi_error_session_disconnected", b"dxgi_error_not_currently_available",
         b"0x80070005", b"first frame timeout", b"display disconnected", b"display resized",
         b"clock discontinuity", b"887a0026", b"887a0028", b"887a0022",
+        b"dxgi_error_device_removed", b"dxgi_error_device_reset", b"dxgi_error_device_hung",
+        b"887a0005", b"887a0006", b"887a0007", b"monitor geometry failed",
     ))
 
 
 def retry_temporary_gpu_paths():
-    """Called only for a new replay/recording session, never on a timer."""
+    """Reconsider expired paths on a fresh session or a recovery after downtime."""
     with _gpu_failure_lock:
         now = time.monotonic()
         for key, retry_at in list(_failed_gpu_paths.items()):
@@ -1170,6 +1186,9 @@ class Recorder:
         self.audio = audio
         self.proc = None
         self.stop_flag = False
+        self._stop_requested = threading.Event()
+        self._retries = 0
+        self._retried_encoders = False
         self.save_lock = threading.Lock()
         self.last_clip_end = None  # позиция первого ещё не сохранённого кадра
         self.last_save_warning = self.last_save_error = self.capture_error = ""
@@ -1198,7 +1217,8 @@ class Recorder:
         self.capture_fps = cfg["fps"]
         self.profile_buffer = os.environ.get("CLIPTOOL_PROFILE") == "1"
         self.pin_from = None          # сегменты с этого номера не удаляем: из них идёт склейка
-        # starting - готовлю буфер, recording - пишется, restarting - восстановление,
+        # waiting - нет доступа к рабочему столу, starting - готовлю буфер,
+        # recording - пишется, restarting - восстановление,
         # error - рабочего способа записи нет, stopped - остановлено
         self.capture_state = "starting"
 
@@ -1226,8 +1246,14 @@ class Recorder:
             print(f"[!] Не удалось запустить повтор: {exc}")
 
     def _start_ffmpeg(self):
-        # закрываем свои зависшие ffmpeg от прошлых запусков, иначе они пишут в тот же буфер
-        kill_old_ffmpeg()
+        if self.stop_flag:
+            return
+        if not _replay_desktop_ready():
+            self.capture_state = "waiting"
+            return
+        # На перезапуске уже дождались выхода своего процесса в keeper.
+        if self.launches == 0:
+            kill_old_ffmpeg()
         # буфер стираем только когда из него не собирается клип
         with self.save_lock:
             if self.stop_flag:
@@ -1257,14 +1283,14 @@ class Recorder:
             self.had_segments = False
             self.stalled = False
             try:
-                bounded_log = self.launches > 1 and LOG_PATH.stat().st_size < 2_000_000
+                bounded_log = LOG_PATH.stat().st_size < 2_000_000
             except OSError:
                 bounded_log = False
             with open(LOG_PATH, "a" if bounded_log else "w", encoding="utf-8", errors="replace") as log:
                 while True:
                     cmd = self.build_cmd()
                     diagnostic = capture_log_line(cmd, self.gpu_path)
-                    log.write(f"\n--- {datetime.now():%H:%M:%S} {diagnostic} ---\n")
+                    log.write(f"\n--- {datetime.now():%Y-%m-%d %H:%M:%S} {diagnostic} ---\n")
                     log.flush()
                     try:
                         self.proc = launch_capture(cmd, log, self.cfg)
@@ -1288,6 +1314,10 @@ class Recorder:
         self.offsets.append(mtime - end)
         self.progress_at = time.monotonic()
         self.had_segments = True
+        if idx >= 9:
+            self._retries = 0
+            self._retried_encoders = False
+            self.quick_fails = 0
         if self.capture_state in ("starting", "restarting"):
             self.capture_state = "recording"
         while self.finished:
@@ -1353,6 +1383,14 @@ class Recorder:
         profile_polls = profile_prunes = 0
         next_space_check = time.monotonic() + 5
         while not self.stop_flag:
+            if self.capture_state == "waiting":
+                # Do not burn through the encoder list while Windows is locked.
+                if self._stop_requested.wait(1):
+                    return
+                if _replay_desktop_ready():
+                    retry_temporary_gpu_paths()
+                    self.start_ffmpeg()
+                continue
             if time.monotonic() >= next_space_check:
                 next_space_check = time.monotonic() + 5
                 try:
@@ -1370,6 +1408,21 @@ class Recorder:
             now = time.time()
             stall_limit = SEGMENT_STALL_SECONDS if self.had_segments else CAPTURE_STARTUP_SECONDS
             if self.proc and self.proc.poll() is not None:
+                if self.stop_flag:
+                    return
+                if not _replay_desktop_ready():
+                    self.capture_state = "waiting"
+                    continue
+                # A sleep, mode switch or driver reset invalidates even a working
+                # D3D device. Rebuild it before demoting the route for the session.
+                if self._retries < 2 and (self.had_segments or _temporary_capture_failure(LOG_PATH)):
+                    self.capture_state = "restarting"
+                    delay = (1, 3)[self._retries]
+                    self._retries += 1
+                    if self._stop_requested.wait(delay):
+                        return
+                    self.start_ffmpeg()
+                    continue
                 if self.gpu_path:
                     disable_gpu_capture(self.gpu_path, failure_log=LOG_PATH)
                     self.start_ffmpeg()
@@ -1388,6 +1441,16 @@ class Recorder:
                         self.encoder_confirmed = False
                         print(f"[!] {old_name} не заработал на этом ПК, пробую "
                               f"{self.encoders[self.enc_i][0]}")
+                    elif self._retries and not self._retried_encoders:
+                        # The desktop/driver may still have been returning while
+                        # all encoders failed. Retry once after the GPU cooldown.
+                        self._retried_encoders = True
+                        if self._stop_requested.wait(_GPU_RETRY_DELAY):
+                            return
+                        retry_temporary_gpu_paths()
+                        self.enc_i = capture_encoder_index(self.encoders, self.cfg.get("video_encoder"))
+                        self.quick_fails = 0
+                        self.encoder_confirmed = False
                     else:
                         tried = ", ".join(name for name, _ in self.encoders)
                         print(f"[!] Не нашёл рабочий способ кодирования видео (пробовал: {tried}). "
@@ -1397,7 +1460,8 @@ class Recorder:
                         return
                 else:
                     print(f"[!] ffmpeg остановился (код {self.proc.returncode}), смотри {LOG_PATH.name}. Перезапуск через 3 сек")
-                    time.sleep(3)
+                    if self._stop_requested.wait(3):
+                        return
                 if not self.stop_flag:
                     self.start_ffmpeg()
             elif self.proc and time.monotonic() - self.progress_at > stall_limit:
@@ -1462,6 +1526,7 @@ class Recorder:
 
     def stop(self):
         self.stop_flag = True
+        self._stop_requested.set()
         if self.capture_state != "error":
             self.capture_state = "stopped"
         if self.proc and self.proc.poll() is None:
@@ -1498,6 +1563,9 @@ class Recorder:
             return False
         self.last_save_warning = self.last_save_error = ""
         try:
+            if self.capture_state == "waiting":
+                self.last_save_error = "Ожидаю доступа к рабочему столу."
+                return False
             cfg = dict(self.cfg if settings is None else settings, fps=self.capture_fps)
             if end_at is None:
                 end_at = clip_end_at(cfg, time.time())
