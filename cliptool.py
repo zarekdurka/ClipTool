@@ -398,7 +398,7 @@ def encode_trim(input_args, output, flags, *, hardware="", audio_args=()):
     """Encode the edit, retrying with the standard CPU path on GPU failure."""
     cpu = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p"]
     gpu = {
-        "h264_nvenc": ["-preset", "p5", "-rc", "constqp", "-qp", "19", "-pix_fmt", "yuv420p"],
+        "h264_nvenc": ["-preset", "p4", "-rc", "constqp", "-qp", "19", "-pix_fmt", "yuv420p"],
         "h264_amf": ["-quality", "quality", "-rc", "cqp", "-qp_i", "18", "-qp_p", "20",
                      "-pix_fmt", "nv12"],
         "h264_qsv": ["-preset", "medium", "-global_quality", "19", "-pix_fmt", "nv12"],
@@ -664,14 +664,21 @@ def _clip_folder_route(root, game):
     default = root / game
     if not isinstance(game, _ClipFolderName):
         return default, None, {}
-    key = os.path.normcase(str(root.absolute())) + "|" + game.process
-    try:
-        routes = json.loads((DATA / "clip-folders.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        routes = {}
-    if not isinstance(routes, dict):
-        routes = {}
+    prefix = os.path.normcase(str(root.absolute())) + "|"
+    key = prefix + game.process
+    routes = _read_clip_routes(DATA)
+    if key not in routes and not FROZEN and os.environ.get("APPDATA"):
+        # A source run may share the same clip library with the installed app.
+        saved = _read_clip_routes(Path(os.environ["APPDATA"]) / "ClipTool")
+        if key in saved:
+            routes[key] = saved[key]
     entry = routes.get(key)
+    if entry is None and Path(game.process).stem in DEFAULTS["games"]:
+        # Moving a Steam installation can change the full executable path.
+        matches = [route for path, route in routes.items()
+                   if path.startswith(prefix) and Path(path[len(prefix):]).name == Path(game.process).name]
+        if len(matches) == 1:
+            entry = matches[0]
     if isinstance(entry, dict):
         name, identity = entry.get("name"), entry.get("id")
         if (isinstance(name, str) and name not in ("", ".", "..")
@@ -688,6 +695,14 @@ def _clip_folder_route(root, game):
             except OSError:
                 pass
     return default, key, routes
+
+
+def _read_clip_routes(directory):
+    try:
+        routes = json.loads((directory / "clip-folders.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return routes if isinstance(routes, dict) else {}
 
 
 def _remember_clip_folder(folder, key, routes):
