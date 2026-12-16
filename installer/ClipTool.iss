@@ -1,11 +1,11 @@
-﻿; Установщик ClipTool. При первой установке спрашивает: «Только для меня»
+; Установщик ClipTool. При первой установке спрашивает: «Только для меня»
 ; (без запросов Windows при обновлении) или «Для всех» (Program Files, с UAC).
 ; При обновлениях используется тот же вариант, что был выбран раньше.
 ;
 ; Собирается программой Inno Setup Compiler через build.bat.
 
 #define MyAppName "ClipTool"
-#define MyAppVersion "2.10"
+#define MyAppVersion "2.11"
 #define MyAppExeName "ClipTool.exe"
 #ifndef ClipToolDist
   #define ClipToolDist "..\dist\ClipTool"

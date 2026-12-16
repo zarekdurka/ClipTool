@@ -88,12 +88,33 @@ class Hotkey:
         if not self.ok:
             return
         msg = wt.MSG()
-        while not self.quit.is_set():
-            while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
-                if msg.message == 0x0312:  # WM_HOTKEY
+        fired = False
+        was_down = True  # don't trigger the fallback for a chord held at registration
+        try:
+            while not self.quit.is_set():
+                received = False
+                while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
+                    if msg.message == 0x0312 and msg.wParam == self.id:  # WM_HOTKEY
+                        received = True
+
+                active_mods = 0
+                for name, bit in hotkeys.MOD_BITS.items():
+                    keys = (0x5B, 0x5C) if name == "win" else (hotkeys.MOD_VK[name],)
+                    if any(user32.GetAsyncKeyState(key) & 0x8000 for key in keys):
+                        active_mods |= bit
+                down = bool(user32.GetAsyncKeyState(vk) & 0x8000) and (active_mods & mods) == mods
+                # Some focused games suppress WM_HOTKEY. Match the same modifier
+                # set and share the latch so late messages don't repeat the action.
+                fallback = down and not was_down and active_mods == mods
+                if (received or fallback) and not fired:
                     self.fire()
-            time.sleep(0.03)
-        user32.UnregisterHotKey(None, self.id)
+                    fired = True
+                if not down:
+                    fired = False
+                was_down = down
+                self.quit.wait(0.015)
+        finally:
+            user32.UnregisterHotKey(None, self.id)
 
     def poll(self, user32):
         """Любые 1-3 клавиши: смотрим, зажаты ли они. Нажатия при этом не перехватываются,

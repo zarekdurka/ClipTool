@@ -1,4 +1,4 @@
-﻿import sys, os, ctypes, json, threading, time, subprocess, tempfile, winreg, hashlib, re, shutil
+import sys, os, ctypes, json, threading, time, subprocess, tempfile, winreg, hashlib, re, shutil
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from ctypes import wintypes
@@ -6866,7 +6866,7 @@ class Main(glass.GlassWindow):
         try:
             self.bus.event.emit('clip_started', popup)
             end_at = core.clip_end_at(cfg, pressed_at)
-            game = core.foreground_game(cfg)
+            game = core.foreground_game(cfg, for_clip=True)
 
             def export():
                 try:

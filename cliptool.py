@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import statistics
 import subprocess
 import sys
@@ -637,7 +638,87 @@ def safe_name(name):
     return re.sub(r'[<>:"/\\|?*]', "_", name).strip() or "noname"
 
 
-def foreground_game(cfg):
+class _ClipFolderName(str):
+    """The detected title plus its executable identity, only for replay clips."""
+
+    def __new__(cls, title, process):
+        obj = super().__new__(cls, title)
+        obj.process = os.path.normcase(str(process))
+        return obj
+
+
+def _clip_dir_id(folder):
+    try:
+        info = folder.stat(follow_symlinks=False)
+        if (stat.S_ISDIR(info.st_mode) and info.st_ino
+                and not (getattr(info, "st_file_attributes", 0)
+                         & stat.FILE_ATTRIBUTE_REPARSE_POINT)):
+            return [info.st_dev, info.st_ino, getattr(info, "st_birthtime_ns", 0)]
+    except OSError:
+        pass
+    return None
+
+
+def _clip_folder_route(root, game):
+    """Find a previously used directory, even if its name was changed."""
+    default = root / game
+    if not isinstance(game, _ClipFolderName):
+        return default, None, {}
+    key = os.path.normcase(str(root.absolute())) + "|" + game.process
+    try:
+        routes = json.loads((DATA / "clip-folders.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        routes = {}
+    if not isinstance(routes, dict):
+        routes = {}
+    entry = routes.get(key)
+    if isinstance(entry, dict):
+        name, identity = entry.get("name"), entry.get("id")
+        if (isinstance(name, str) and name not in ("", ".", "..")
+                and Path(name).name == name and isinstance(identity, list)
+                and len(identity) == 3 and all(type(value) is int for value in identity)
+                and identity[1] > 0):
+            previous = root / name
+            if _clip_dir_id(previous) == identity:
+                return previous, key, routes
+            try:
+                for candidate in root.iterdir():
+                    if _clip_dir_id(candidate) == identity:
+                        return candidate, key, routes
+            except OSError:
+                pass
+    return default, key, routes
+
+
+def _remember_clip_folder(folder, key, routes):
+    if key is None:
+        return
+    identity = _clip_dir_id(folder)
+    if identity is None:
+        return
+    entry = {"name": folder.name, "id": identity}
+    if routes.get(key) == entry:
+        return
+    routes[key] = entry
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                                         dir=DATA, prefix=".clip-folders-",
+                                         suffix=".tmp", delete=False) as file:
+            temp = Path(file.name)
+            json.dump(routes, file, ensure_ascii=False)
+        os.replace(temp, DATA / "clip-folders.json")
+    except OSError as exc:
+        print(f"[!] Не удалось запомнить папку клипа: {exc}")
+    finally:
+        if temp is not None:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def foreground_game(cfg, *, for_clip=False):
     """Название игры по окну, которое сейчас активно."""
     unknown = cfg["unknown_game_folder"]
     try:
@@ -655,14 +736,18 @@ def foreground_game(cfg):
             return unknown
         path = Path(buf.value)
         exe = path.stem.lower()
+        def identified(name):
+            title = safe_name(name)
+            return _ClipFolderName(title, path) if for_clip else title
+
         if exe in cfg["games"]:
-            return safe_name(cfg["games"][exe])
+            return identified(cfg["games"][exe])
         parts = path.parts
         low = [p.lower() for p in parts]
         if "steamapps" in low and "common" in low:
             i = low.index("common")
             if i + 1 < len(parts):
-                return safe_name(parts[i + 1])
+                return identified(parts[i + 1])
         return unknown
     except Exception:
         return unknown
@@ -1640,7 +1725,7 @@ class Recorder:
             return False
         if on_export:
             on_export()
-        out_dir = Path(cfg["save_dir"]) / game
+        out_dir, folder_key, folder_routes = _clip_folder_route(Path(cfg["save_dir"]), game)
         out_dir.mkdir(parents=True, exist_ok=True)
         video_bytes = sum(s[0].stat().st_size for s in segments)
         require_space(out_dir, video_bytes)
@@ -1685,6 +1770,7 @@ class Recorder:
                         scratch.unlink(missing_ok=True)
                     except OSError as exc:
                         print(f"[!] Не удалось убрать временный файл: {exc}")
+        _remember_clip_folder(out_dir, folder_key, folder_routes)
         self.last_clip_end = end
         print(f"[ok] клип сохранён ({length:.3f} сек): {out}")
         return out
@@ -1729,7 +1815,7 @@ def main():
             while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
                 if msg.message == 0x0312:  # WM_HOTKEY
                     end_at = clip_end_at(cfg, time.time())
-                    game = foreground_game(cfg)
+                    game = foreground_game(cfg, for_clip=True)
                     threading.Thread(target=rec.save_clip, args=(game,), kwargs={"end_at": end_at},
                                      daemon=True).start()
             time.sleep(0.03)
