@@ -1447,9 +1447,9 @@ class TrimSeekBar(W.QWidget):
         if self._max == self._min:
             self._drag = None
             self._down = False
-        self._value = max(self._min, min(self._value, self._max))
         self._low = max(self._min, min(self._low, self._max))
         self._high = max(self._low, min(self._high, self._max))
+        self._value = max(self._low, min(self._value, self._high))
         self.update()
 
     def setValue(self, v):
@@ -1469,8 +1469,8 @@ class TrimSeekBar(W.QWidget):
         high = max(low, min(int(high), self._max))
         changed = (low != self._low or high != self._high)
         self._low, self._high = low, high
-        # Бегунок всегда находится внутри выбранного диапазона обрезки.
-        self.setValue(max(self._low, min(self._value, self._high)))
+        # A boundary can push the playhead, but the marker preview owns seeking.
+        self._value = max(low, min(self._value, high))
         self.update()
         if changed:
             self.rangeChanged.emit(self._low, self._high)
@@ -2599,7 +2599,7 @@ class Library(glass.GlassWindow):
     THUMBNAIL_WORKERS = 3
 
     def __init__(self, owner):
-        from PySide6.QtMultimedia import QAudioOutput
+        from PySide6.QtMultimedia import QAudioOutput, QVideoSink
 
         super().__init__(0)
         self.setObjectName('library')
@@ -2790,11 +2790,13 @@ class Library(glass.GlassWindow):
         self.audio.setVolume(volume / 100)
         # The video item owns the actual playback surface; the still PNG is shown
         # only when the preview page is selected, never as an overlay.
+        self._playback_sink = QVideoSink(self)
+        self._playback_sink.videoFrameChanged.connect(self._receive_preview_frame)
         self.player = self._create_player()
         self._media_source = MediaFileSource(self.player)
-        self.video_widget.videoSink().videoFrameChanged.connect(self._receive_preview_frame)
 
         self._resume_after_seek = False
+        self._restart_at_trim_start = False
         self._pending_seek_position = 0
         self._last_applied_seek_position = -1
         self._priming_first_frame = False
@@ -3001,8 +3003,6 @@ class Library(glass.GlassWindow):
             self._has_started_playback = True
             self.video_stack.setCurrentWidget(self.video_viewport)
         elif self._has_started_playback and self.path:
-            # Keep QVideoWidget visible while paused or at end: it retains the
-            # last decoded frame, rather than switching back to the initial PNG.
             self.video_stack.setCurrentWidget(self.video_viewport)
         self._schedule_thumbnails()
 
@@ -3058,9 +3058,9 @@ class Library(glass.GlassWindow):
 
     def _begin_trim_preview(self, ms):
         # Крутим палочку обрезки: пауза и показ кадра под ней. Шарик перемотки не двигается.
+        self._restart_at_trim_start = True
         if self._priming_first_frame:
             self._stop_preview_priming()
-        self._resume_after_seek = self.player.playbackState() == self.player.PlaybackState.PlayingState
         self.player.pause()
         self._show_frame_preview()
         self._pending_seek_position = int(ms)
@@ -3074,16 +3074,9 @@ class Library(glass.GlassWindow):
             self._seek_timer.start()
 
     def _end_trim_preview(self):
-        # Отпустили палочку: видео возвращается туда, где стоит шарик.
         self._seek_timer.stop()
-        self._pending_seek_position = self.seek.value()
-        self._last_applied_seek_position = -1
         self._apply_pending_seek()
-        if self._resume_after_seek:
-            self.play()
-        else:
-            self._show_frame_preview()
-        self._resume_after_seek = False
+        self._show_frame_preview()
 
     def _stop_preview_priming(self):
         self._prime_timeout.stop()
@@ -3098,6 +3091,9 @@ class Library(glass.GlassWindow):
     def _receive_preview_frame(self, frame):
         if self._closed or self.path is None or not frame.isValid():
             return
+        # Qt can send an empty frame at EOF. Forward only decoded frames so
+        # the same graphics item keeps the last frame and its zoom.
+        self.video_widget.videoSink().setVideoFrame(frame)
         if not self._priming_first_frame:
             if self._last_applied_seek_position >= 0:
                 self._show_frame_preview()
@@ -3899,7 +3895,7 @@ class Library(glass.GlassWindow):
         from PySide6.QtMultimedia import QMediaPlayer
 
         player = QMediaPlayer(self)
-        player.setVideoOutput(self.video_widget)
+        player.setVideoSink(self._playback_sink)
         player.positionChanged.connect(self._position_changed)
         player.durationChanged.connect(self.duration)
         player.mediaStatusChanged.connect(self._media_status)
@@ -3907,6 +3903,8 @@ class Library(glass.GlassWindow):
         return player
 
     def select(self, item, *_, preview=None):
+        from PySide6.QtMultimedia import QVideoFrame
+
         # A selection only needs a still. Starting playback here leaves the
         # entire decoder and its frame queue allocated while the user browses.
         self._selection_token += 1
@@ -3919,6 +3917,7 @@ class Library(glass.GlassWindow):
         self._prime_timeout.stop()
         self._priming_first_frame = False
         self._resume_after_seek = False
+        self._restart_at_trim_start = False
         self._preview_has_frame = False
         self._has_started_playback = False
         self.path = None
@@ -3930,6 +3929,7 @@ class Library(glass.GlassWindow):
         self.player.setAudioOutput(None)
         self.player.stop()
         self._media_source.close()
+        self.video_widget.videoSink().setVideoFrame(QVideoFrame())
         self.crop_overlay.native_size = C.QSizeF(0, 0)
         self.crop_overlay.sel = C.QRectF()
         self.crop_overlay.set_active(False)
@@ -4170,19 +4170,19 @@ class Library(glass.GlassWindow):
         # Deliberately do not call play() here. Loading a selected item is preview-only.
 
     def _position_changed(self, pos):
-        if self.path is None or self._priming_first_frame or self.seek.isSliderDown():
+        # A marker seek may report its position after the mouse is released.
+        # Keep the white playhead independent until the user starts playback.
+        if (self.path is None or self._priming_first_frame or self.seek.isSliderDown()
+                or self._restart_at_trim_start):
             return
         dur = max(0, self.player.duration())
         _, end = self.seek.values()
         if 0 < end < dur and pos >= end and self.player.playbackState() == self.player.PlaybackState.PlayingState:
             self.player.pause()
             pos = end
-            self._pending_seek_position = end
-            self._last_applied_seek_position = -1
-            self._apply_pending_seek()
         with C.QSignalBlocker(self.seek):
             self.seek.setValue(pos)
-        self.time_label.setText(f'{pos/1000:.1f} / {dur/1000:.1f} сек')
+        self.time_label.setText(f'{self.seek.value()/1000:.1f} / {dur/1000:.1f} сек')
 
     def _reserve_time_label(self, duration_ms):
         self.time_label.ensurePolished()
@@ -4208,9 +4208,12 @@ class Library(glass.GlassWindow):
         if self.path is None or (low_ms <= 0 and high_ms >= total):
             self.trim_info.setText('')
         else:
-            self.trim_info.setText(f'Обрезка: {low_ms/1000:.2f} – {high_ms/1000:.2f} сек')
+            seconds = f'{(high_ms - low_ms)/1000:.2f}'.replace('.', ',')
+            self.trim_info.setText(f'Итог {seconds} сек')
 
     def _trim_from_slider(self, low_ms, high_ms):
+        self._restart_at_trim_start = True
+        self.time_label.setText(f'{self.seek.value()/1000:.1f} / {self.player.duration()/1000:.1f} сек')
         self._update_trim_labels(low_ms, high_ms)
 
     def play(self):
@@ -4228,18 +4231,17 @@ class Library(glass.GlassWindow):
         pos = self.seek.value()
         start, end = self.seek.values()
         # Replay from the selected trim start, not the original file start.
-        if (self.player.mediaStatus() == self.player.MediaStatus.EndOfMedia
-                or (0 < end < duration and pos >= end)
-                or (end == duration > 0 and self.player.position() >= duration - 80)):
+        if (self._restart_at_trim_start or self.player.mediaStatus() == self.player.MediaStatus.EndOfMedia
+                or (end > 0 and pos >= end)):
             pos = start
-            self._pending_seek_position = pos
-            self._last_applied_seek_position = -1
             with C.QSignalBlocker(self.seek):
                 self.seek.setValue(pos)
             self.time_label.setText(f'{pos/1000:.1f} / {duration/1000:.1f} сек')
 
-        if self.player.isSeekable():
-            self.player.setPosition(pos)
+        self._restart_at_trim_start = False
+        self._pending_seek_position = pos
+        self._last_applied_seek_position = -1
+        self._apply_pending_seek()
         self._has_started_playback = True
         self.video_stack.setCurrentWidget(self.video_viewport)
         self.player.play()
