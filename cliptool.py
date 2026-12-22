@@ -345,6 +345,8 @@ def capture_height_options(monitor_mode):
         return options
     # The multi-monitor layout scales from the tallest selected desktop.
     height = max(rects[idx][3] for idx in selected)
+    if any(rects[i][2] * 3 == rects[i][3] * 4 for i in selected):
+        height = max(height, 1080)
     return tuple(value for value in options if value <= height) or options[:1]
 
 
@@ -394,7 +396,60 @@ def capture_encoder_index(encoders, saved):
     return next((i for i, (name, _) in enumerate(encoders) if name == saved), 0)
 
 
-def encode_trim(input_args, output, flags, *, hardware="", audio_args=()):
+def _aligned_cut(ffmpeg, source, start_ms, flags):
+    """Only copy when demuxer seek lands exactly on a non-reordered keyframe."""
+    probe = [ffmpeg, "-loglevel", "error", "-ss", f"{start_ms/1000:.3f}", "-copyts",
+             "-i", str(source), "-map", "0:v:0", "-c", "copy", "-frames:v", "2",
+             "-f", "framecrc", "-"]
+    try:
+        result = subprocess.run(probe, capture_output=True, timeout=5, creationflags=flags)
+        lines = result.stdout.decode("ascii", "replace").splitlines()
+        if result.returncode or not any(line in ("#codec_id 0: h264", "#codec_id 0: hevc") for line in lines):
+            return False
+        tb = next(line for line in lines if line.startswith("#tb 0:"))
+        num, den = map(int, tb.split()[-1].split("/"))
+        packets = [line.split(",") for line in lines if line.startswith("0,")]
+        # framecrc omits the flags field only for a normal key packet (flags == 1).
+        if len(packets) != 2 or len(packets[0]) != 6:
+            return False
+        dts, pts = map(int, packets[0][1:3])
+        return (dts == pts and pts * num * 1000 == start_ms * den
+                and int(packets[1][1]) == int(packets[1][2]) > pts)
+    except (OSError, ValueError, IndexError, StopIteration, subprocess.TimeoutExpired):
+        return False
+
+
+def _run_trim(cmd, flags, stall_seconds=90):
+    # Progress is emitted while encoding even when the muxer buffers output.
+    with tempfile.TemporaryFile() as errors:
+        args = [cmd[0], "-nostdin", "-progress", "pipe:1", "-stats_period", "2", *cmd[1:]]
+        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=errors, creationflags=flags) as proc:
+            last = time.monotonic()
+            def monitor():
+                nonlocal last
+                values = {}
+                for line in proc.stdout:
+                    key, _, value = line.partition(b"=")
+                    if key in (b"frame", b"out_time_us", b"total_size") and values.get(key) != value:
+                        values[key] = value
+                        last = time.monotonic()
+            reader = threading.Thread(target=monitor, daemon=True)
+            reader.start()
+            while proc.poll() is None:
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() - last >= stall_seconds:
+                        proc.kill()
+                        proc.wait()
+                        reader.join()
+                        return subprocess.CompletedProcess(args, -1, "", "FFmpeg timeout")
+            reader.join()
+            errors.seek(0)
+            return subprocess.CompletedProcess(args, proc.returncode, "", errors.read().decode("utf-8", "replace"))
+
+
+def encode_trim(input_args, output, flags, *, hardware="", audio_args=(), copy_start_ms=None):
     """Encode the edit, retrying with the standard CPU path on GPU failure."""
     cpu = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p"]
     gpu = {
@@ -404,10 +459,13 @@ def encode_trim(input_args, output, flags, *, hardware="", audio_args=()):
         "h264_qsv": ["-preset", "medium", "-global_quality", "19", "-pix_fmt", "nv12"],
     }.get(hardware)
     options = (["-c:v", hardware, *gpu], cpu) if gpu else (cpu,)
+    if copy_start_ms is not None and _aligned_cut(
+            input_args[0], input_args[input_args.index("-i") + 1], copy_start_ms, flags):
+        options = (["-c:v", "copy"], *options)
     for video_args in options:
-        result = subprocess.run(
-            [*input_args, *video_args, *audio_args, "-f", "mp4", str(output)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=flags)
+        result = _run_trim([*input_args, *video_args, *audio_args, "-f", "mp4", str(output)], flags)
+        if result.returncode == -1:
+            break
         if result.returncode == 0 and output.is_file() and output.stat().st_size > 0:
             break
     return result
@@ -772,10 +830,34 @@ def seg_index(path):
     return int(path.stem.split("_")[1])
 
 
+def single_capture_size(native_width, native_height, height):
+    if native_width * 3 == native_height * 4:
+        # Match fullscreen 4:3 stretched to a widescreen display.
+        return 2 * round(height * 8 / 9), height
+    target_h = height if height < 1080 else min(height, native_height) // 2 * 2
+    target_w = max(2, 2 * ((native_width * target_h + native_height) // (2 * native_height)))
+    return target_w, target_h
+
+
 def _multi_layout(selected, rects, height):
     # Keep each display's aspect ratio and relative desktop arrangement.
     valid_rects = [rects.get(i) for i in selected]
     if all(valid_rects):
+        mixed_orientation = len({w < h for _, _, w, h in valid_rects}) > 1
+        if mixed_orientation or any(w * 3 == h * 4 for _, _, w, h in valid_rects):
+            # Size each tile independently. Repack along the desktop axis so
+            # old offsets cannot leave gaps or overlap a stretched display.
+            sizes = [single_capture_size(w, h, height) for _, _, w, h in valid_rects]
+            positions = [[0, 0] for _ in sizes]
+            for axis in (0, 1):
+                order = sorted(range(len(sizes)), key=lambda i: valid_rects[i][axis])
+                for n, i in enumerate(order):
+                    start = valid_rects[i][axis]
+                    positions[i][axis] = max((positions[j][axis] + sizes[j][axis]
+                        for j in order[:n] if valid_rects[j][axis] + valid_rects[j][axis+2] <= start),
+                        default=0)
+            positions = list(map(tuple, positions))
+            return sizes, positions
         max_h = max(r[3] for r in valid_rects)
         scale_factor = height / max_h
         def scaled(value):
@@ -833,7 +915,7 @@ def _multi_capture_inputs(selected, rects, fps, height, draw_mouse, *, wgc_monit
             grab = f"ddagrab=output_idx={idx}:framerate={fps}:draw_mouse={draw_mouse}"
             scale = f"scale={sw}:{sh}" if sw > 0 else f"scale=-2:{height}"
             convert = f"hwdownload,format=bgra,{scale},format=yuv420p"
-        filters.append(f"{grab},{convert}[v{n}]")
+        filters.append(f"{grab},{convert},setsar=1[v{n}]")
         if positions is not None:
             layout_parts.append(f"{positions[n][0]}_{positions[n][1]}")
         elif n == 0:
@@ -898,7 +980,10 @@ def build_capture_cmd(ffmpeg, c, enc_name, enc_args, output_args):
         native_h = native[3] if native else 0
         direct_failed = any(_direct_capture_key(binary, enc_name, output_idx, native, height, fps, draw_mouse)
                             in _failed_gpu_paths for binary in _capture_binaries(ffmpeg))
-        if height >= 1080 and enc_name in GPU_FRAME_ENCODERS and native_h <= height and not direct_failed:
+        if native and native[2] * 3 == native_h * 4:
+            sw, sh = single_capture_size(*native[2:], height)
+            vf = f"{grab},hwdownload,format=bgra,scale={sw}:{sh},setsar=1,format=nv12"
+        elif height >= 1080 and enc_name in GPU_FRAME_ENCODERS and native_h <= height and not direct_failed:
             vf = grab
         elif height >= 1080:
             vf = (f"{grab},hwdownload,format=bgra,"
@@ -1140,8 +1225,7 @@ def build_gpu_capture_cmd(ffmpeg, c, enc_name, enc_args, output_args):
     draw = int(bool(c.get("draw_mouse")))
     binaries = _capture_binaries(ffmpeg)
     native_width, native_height = native[2:]
-    target_h = height if height < 1080 else min(height, native_height) // 2 * 2
-    target_w = max(2, 2 * ((native_width * target_h + native_height) // (2 * native_height)))
+    target_w, target_h = single_capture_size(native_width, native_height, height)
     grab = f"ddagrab=output_idx={idx}:framerate={fps}:draw_mouse={draw}"
 
     direct = enc_name in GPU_FRAME_ENCODERS and (target_w, target_h) == (native_width, native_height)
@@ -1190,6 +1274,8 @@ def build_gpu_capture_cmd(ffmpeg, c, enc_name, enc_args, output_args):
                     if _wgc_supports_dup_frames(binary):
                         selected_graph += ":dup_frames=1"
                     selected_graph += f",fps={fps}"
+                if native_width * 3 == native_height * 4:
+                    selected_graph += ",setsar=1"
                 inputs = ["-filter_complex", f"{selected_graph}[vout]", "-map", "[vout]"]
                 return _capture_command(binary, c, enc_name, enc_args, inputs, output_args), key
     return None, None

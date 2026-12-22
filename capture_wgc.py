@@ -23,8 +23,7 @@ def build(core, cfg, name, args, output, binary=None):
         _, _, sw, sh = rects[selected[0]]
         if min(sw, sh) < 2:
             return None, None
-        height = min(sh, height) // 2 * 2
-        sizes = [(max(2, round(sw * height / sh / 2) * 2), height)]
+        sizes = [core.single_capture_size(sw, sh, height)]
         coords = [(0, 0)]
     else:
         sizes, coords = core._multi_layout(selected, rects, height)

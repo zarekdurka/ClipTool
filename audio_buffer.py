@@ -171,6 +171,7 @@ class _Source:
         self.channels = 2
         self.last_end = 0.0
         self.stream = None
+        self.device = None
         self.spool = None  # _Spool, пока идёт полная запись
         self.pa_offsets = collections.deque(maxlen=100)  # времена в порядке прихода
         self.sorted_offsets = []
@@ -329,6 +330,7 @@ class AudioBuffer:
             frames_per_buffer=1024,
             stream_callback=cb,
         )
+        src.device = dict(dev)
 
     def _find_device(self, wasapi, name, want_input):
         """Устройство с таким именем (не loopback-копия). None, если не нашли -
@@ -380,11 +382,45 @@ class AudioBuffer:
         except Exception as e:
             print("Микрофон не запустился:", e)
 
+    @staticmethod
+    def _active(src):
+        try:
+            return src.stream is not None and src.stream.is_active()
+        except (OSError, ValueError, RuntimeError):
+            return False
+
+    @staticmethod
+    def _close_stream(src):
+        stream, src.stream = src.stream, None
+        if stream is not None:
+            for fn in (stream.stop_stream, stream.close):
+                try:
+                    fn()
+                except (OSError, ValueError, RuntimeError):
+                    pass
+
+    def needs_recovery(self):
+        return any(src.device and not self._active(src) for src in (self.mic, self.system))
+
+    def recover_streams(self):
+        # Keep buffered PCM and the other stream. Never switch to a different input.
+        for src in (self.system, self.mic):
+            if not src.device or self._active(src) or src.spool is not None:
+                continue
+            self._close_stream(src)
+            try:
+                dev = self.p.get_device_info_by_index(src.device["index"])
+                if all(dev.get(k) == src.device.get(k) for k in (
+                        "name", "hostApi", "defaultSampleRate", "maxInputChannels", "isLoopbackDevice")):
+                    src.pa_offsets.clear()
+                    src.sorted_offsets.clear()
+                    self._open(src, dev)
+            except (OSError, ValueError, RuntimeError):
+                continue
+
     def stop(self):
-        for s in (self.system, self.mic):
-            if s.stream:
-                s.stream.stop_stream()
-                s.stream.close()
+        for src in (self.system, self.mic):
+            self._close_stream(src)
         if self.p:
             self.p.terminate()
 

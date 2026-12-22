@@ -1,4 +1,4 @@
-import sys, os, ctypes, json, threading, time, subprocess, tempfile, winreg, hashlib, re, shutil
+﻿import sys, os, ctypes, json, threading, time, subprocess, tempfile, winreg, hashlib, re, shutil
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from ctypes import wintypes
@@ -74,19 +74,20 @@ QPushButton#ghostButton {background:transparent;border:1px solid #3c324e;}
 QPushButton#ghostButton:hover {background:#2a2338;border-color:#55446e;}
 QPushButton#ghostButton[accent="true"] {background:#8255e7;border:1px solid #9168f2;color:#ffffff;font-weight:600;}
 QPushButton#ghostButton[accent="true"]:hover {background:#9469f4;}
-QToolButton#fullscreenButton,QToolButton#playbackButton {background:transparent;border:1px solid transparent;border-radius:7px;padding:0;}
-QToolButton#fullscreenButton:focus,QToolButton#playbackButton:focus {border-color:#a88af5;}
+QToolButton#fullscreenButton,QToolButton#playbackButton {background:transparent;border:1px solid transparent;border-radius:7px;margin:1px;padding:0;min-height:34px;}
+QToolButton#fullscreenButton:focus {border-color:#a88af5;}
+QToolButton#playbackButton:focus {border-color:transparent;outline:none;}
 QToolButton#fullscreenClose {background:#8255e7;color:white;border:1px solid #9168f2;border-radius:10px;font-size:19px;font-weight:600;padding:0;} QToolButton#fullscreenClose:hover {background:#9469f4;border-color:#a88af5;}
 QWidget#videoHostCard {padding:8px;}
 QPushButton#miniPrimary {border-radius:13px;font-size:15px;font-weight:600;padding:13px;}
 QWidget#quickPanel QPushButton {min-height:20px;padding:4px 7px;border-radius:8px;}
-QWidget#quickPanel QPushButton[recordAction] {min-height:20px;padding:4px 7px;border-radius:8px;}
+QWidget#quickPanel QPushButton[recordAction] {min-height:20px;padding:3px 6px;border-radius:8px;}
 QWidget#quickPanel QComboBox {min-height:20px;padding:4px 30px 4px 8px;border-radius:8px;}
 QWidget#quickPanel QPushButton#monitorPickerButton {min-height:0;max-height:28px;padding:0 30px 0 8px;}
 QWidget#quickPanel QTabBar::tab {padding:5px 16px;border-radius:7px;}
 QLabel#pageTitle {font-size:25px;font-weight:700;}
 QLabel {background:transparent;}
-QGroupBox {background:#211c2e;border:1px solid #30283e;border-radius:14px;margin-top:18px;padding:16px;}
+QGroupBox {background:#211c2e;border:1px solid #30283e;border-radius:14px;margin:22px 1px 1px;padding:16px;}
 QGroupBox#indicatorSettingsBox {background:#faf8fd;border:1px solid #e7e0f0;}
 QGroupBox#indicatorSettingsBox[locked="true"] {background:#efedf2;border-color:#d7d3dd;color:#a6a1ad;}
 QGroupBox#recordSettingsBox[locked="true"] {background:rgba(239,237,242,205);border-color:#d7d3dd;color:#a6a1ad;}
@@ -102,14 +103,16 @@ QLabel {qproperty-alignment: AlignVCenter;}
 QLabel#quickTitle {qproperty-alignment: AlignCenter;}
 QToolButton {background:#30283f;border:1px solid #3c324e;border-radius:10px;padding:8px 12px;min-height:20px;text-align:left;}
 QToolButton:hover {background:#403451;border-color:#55446e;}
-QPushButton,QComboBox,QSpinBox,QDoubleSpinBox,QLineEdit {background:#30283f;border:1px solid #3c324e;border-radius:10px;padding:8px 12px;min-height:20px;}
+/* Keep fractional-DPI antialiasing inside the widget's paint region. */
+QFrame#clipDialog,QFrame#infoCard,QFrame#quickAudioCard,QFrame#libraryUndo,QToolButton#fullscreenClose {margin:1px;}
+QPushButton,QComboBox,QSpinBox,QDoubleSpinBox,QLineEdit {margin:1px;background:#30283f;border:1px solid #3c324e;border-radius:10px;padding:7px 11px;min-height:20px;}
 QPushButton:hover,QComboBox:hover {background:#403451;border-color:#9271e8;}
 QPushButton:pressed {background:#50406a;}
 QPushButton:disabled {color:#766e86;}
 QPushButton[accent="true"] {background:#8255e7;border-color:#9168f2;color:white;font-weight:600;}
 QPushButton[accent="true"]:hover {background:#9469f4;}
 
-QPushButton[recordAction="start"],QPushButton[recordAction="pause"],QPushButton[recordAction="stop"] {padding:8px 10px;border-radius:10px;font-weight:600;}
+QPushButton[recordAction="start"],QPushButton[recordAction="pause"],QPushButton[recordAction="stop"] {padding:7px 9px;border-radius:10px;font-weight:600;}
 QWidget#settingCheckRow {min-height:28px;}
 QComboBox {padding-right:34px;combobox-popup:0;}
 QComboBox:on {border-color:#9271e8;background:#352b48;}
@@ -181,7 +184,7 @@ QFrame#replayCard {background:#211c2e;border:1px solid #30283e;border-radius:12p
 QPushButton#navButton {font-size:14px;font-weight:600;text-align:left;padding:12px 14px;background:transparent;border:1px solid transparent;border-radius:10px;min-height:28px;}
 QPushButton#navButton:hover {background:#2b2439;border-color:#39304a;}
 QPushButton#navButton:checked,QPushButton#navButton[navActive="true"] {background:#35294d;border:1px solid #5b4388;color:#ffffff;}
-QPushButton[themeChoice="true"] {padding:9px 12px;min-height:24px;}
+QPushButton[themeChoice="true"] {padding:8px 11px;min-height:24px;}
 QPushButton[themeChoice="true"]:checked {background:#8255e7;border:1px solid #a184f4;color:#ffffff;font-weight:600;}
 """
 
@@ -236,7 +239,7 @@ QGroupBox,QTabWidget::pane {border-color:#ded4ee;}
 QPushButton#navButton {color:#514765;text-align:left;padding:12px 14px;background:transparent;border:1px solid transparent;border-radius:10px;}
 QPushButton#navButton:hover {background:#eeeaf4;border-color:#ded8e9;}
 QPushButton#navButton:checked,QPushButton#navButton[navActive="true"] {background:#e8e0f7;border:1px solid #c9b8ec;color:#302044;}
-QPushButton[themeChoice="true"] {padding:9px 12px;min-height:24px;background:#f0edf6;color:#292337;border:1px solid #ded8e9;}
+QPushButton[themeChoice="true"] {padding:8px 11px;min-height:24px;background:#f0edf6;color:#292337;border:1px solid #ded8e9;}
 QPushButton[themeChoice="true"]:checked {background:#8255e7;border:1px solid #8c5bea;color:#ffffff;font-weight:600;}
 QFrame#libraryHeader,QFrame#quickTopCard,QFrame#libraryInfoCard,QFrame#libraryListCard,QFrame#libraryEditorCard,QWidget#videoHostCard,QFrame#libraryControlCard {background:#ffffff;border:1px solid #ded8e9;border-radius:16px;}
 QGroupBox#indicatorSettingsBox {background:#faf8fd;border:1px solid #e7e0f0;}
@@ -608,6 +611,14 @@ class SettingsEdgeFade(W.QWidget):
 
 
 class SettingsScrollArea(W.QScrollArea):
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        # Horizontal scrolling is disabled. Reserve room for the widest form.
+        if self.widget() is not None:
+            width = self.widget().minimumSizeHint().width() + self.verticalScrollBar().sizeHint().width()
+            hint.setWidth(max(hint.width(), width))
+        return hint
+
     def __init__(self, *, blur=True):
         super().__init__()
         self._top_fade = SettingsEdgeFade(self, True, blur=blur)
@@ -689,7 +700,7 @@ def paint_dropdown_background(popup):
     painter.setRenderHint(G.QPainter.RenderHint.Antialiasing)
     painter.setBrush(G.QColor('#ffffff' if light else '#252032'))
     painter.setPen(G.QPen(G.QColor('#d8d0e4' if light else '#514465'), 1))
-    painter.drawRoundedRect(C.QRectF(popup.rect()).adjusted(.5, .5, -.5, -.5), 9, 9)
+    painter.drawRoundedRect(C.QRectF(popup.rect()).adjusted(1.5, 1.5, -1.5, -1.5), 9, 9)
     painter.end()
 
 
@@ -778,6 +789,7 @@ class DetailCombo(W.QComboBox):
         self.setMaxVisibleItems(7)
         self.setSizeAdjustPolicy(W.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.setMinimumContentsLength(12)
+        self.currentTextChanged.connect(self.setToolTip)
 
     def eventFilter(self, obj, event):
         kind = event.type()
@@ -833,9 +845,21 @@ class DetailCombo(W.QComboBox):
         super().keyPressEvent(event)
 
     def paintEvent(self, event):
-        super().paintEvent(event)
         option = W.QStyleOptionComboBox()
         self.initStyleOption(option)
+        if not self._keyboard_focus_ring:
+            option.state &= ~W.QStyle.StateFlag.State_HasFocus
+        if self.isEditable() or not option.currentIcon.isNull():
+            super().paintEvent(event)
+        else:
+            field = self.style().subControlRect(W.QStyle.ComplexControl.CC_ComboBox, option,
+                                                W.QStyle.SubControl.SC_ComboBoxEditField, self)
+            option.currentText = self.fontMetrics().elidedText(
+                option.currentText, C.Qt.TextElideMode.ElideRight, max(0, field.width() - 6))
+            brush = W.QStylePainter(self)
+            brush.drawComplexControl(W.QStyle.ComplexControl.CC_ComboBox, option)
+            brush.drawControl(W.QStyle.ControlElement.CE_ComboBoxLabel, option)
+            brush.end()
         arrow = self.style().subControlRect(
             W.QStyle.ComplexControl.CC_ComboBox, option, W.QStyle.SubControl.SC_ComboBoxArrow, self
         )
@@ -845,7 +869,7 @@ class DetailCombo(W.QComboBox):
             painter.setRenderHint(G.QPainter.RenderHint.Antialiasing)
             painter.setPen(G.QPen(G.QColor('#9b74e8' if glass.is_light() else '#ad76f1'), 1))
             painter.setBrush(C.Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(C.QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 9, 9)
+            painter.drawRoundedRect(C.QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5), 9, 9)
         painter.end()
 
     def wheelEvent(self, event):
@@ -992,11 +1016,13 @@ class NumberChoice(DetailCombo):
         self.apply(n)
 
 
-def recent_mp4_files(folder):
+def recent_mp4_files(folder, cancel=None):
     entries = []
     try:
         with os.scandir(folder) as files:
             for entry in files:
+                if cancel is not None and cancel.is_set():
+                    return []
                 if not entry.name.casefold().endswith('.mp4'):
                     continue
                 try:
@@ -1015,6 +1041,8 @@ DELETABLE_ROOT_ROLE = C.Qt.ItemDataRole.UserRole + 5
 CLIP_THUMBNAIL_ROLE = C.Qt.ItemDataRole.UserRole + 2
 CLIP_MODIFIED_ROLE = C.Qt.ItemDataRole.UserRole + 3
 CLIP_STAMP_ROLE = C.Qt.ItemDataRole.UserRole + 4
+CLIP_FAVORITE_ROLE = C.Qt.ItemDataRole.UserRole + 6
+LIBRARY_FAVORITES = 2
 UNDO_FOLDER_PATTERN = re.compile(r'^\.cliptool-undo-[a-z0-9_]{8}$')
 EXPORT_FOLDER_PATTERN = re.compile(r'^\.cliptool-export-[a-z0-9_]{8}$')
 CLIPBOARD_MOVE_FORMAT = 'application/x-qt-windows-mime;value="Preferred DropEffect"'
@@ -1059,9 +1087,14 @@ class LibraryItemDelegate(W.QStyledItemDelegate):
         if index.data(ROOT_FOLDER_ROLE) and not index.data(DELETABLE_ROOT_ROLE):
             return
         if index == view.hover_index or option.state & W.QStyle.StateFlag.State_Selected:
+            cursor = view.viewport().mapFromGlobal(G.QCursor.pos())
+            if modified is not None:
+                star_rect = view.favorite_rect(option.rect)
+                self._paint_star(painter, star_rect, index.data(CLIP_FAVORITE_ROLE),
+                                 hovered=star_rect.contains(cursor))
             rect = view.delete_rect(option.rect)
             color = G.QColor(_PICKER_ARROW_COLOR)
-            if rect.contains(view.viewport().mapFromGlobal(G.QCursor.pos())):
+            if rect.contains(cursor):
                 color = G.QColor('#d65372')
             painter.save()
             painter.setRenderHint(G.QPainter.RenderHint.Antialiasing, True)
@@ -1072,6 +1105,21 @@ class LibraryItemDelegate(W.QStyledItemDelegate):
             painter.drawPolyline([C.QPointF(-4, -4), C.QPointF(-3.5, 6),
                                   C.QPointF(3.5, 6), C.QPointF(4, -4)])
             painter.restore()
+
+    @staticmethod
+    def _paint_star(painter, rect, favorite, *, hovered):
+        points = ((0, -7), (2, -2.2), (7, -2.2), (3.2, 1),
+                  (4.4, 6), (0, 3.2), (-4.4, 6), (-3.2, 1), (-7, -2.2), (-2, -2.2))
+        painter.save()
+        painter.setRenderHint(G.QPainter.RenderHint.Antialiasing)
+        painter.translate(C.QRectF(rect).center())
+        color = G.QColor('#f2b832' if favorite or hovered else _PICKER_ARROW_COLOR)
+        pen = G.QPen(color, 1.2)
+        pen.setJoinStyle(C.Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(color if favorite else C.Qt.BrushStyle.NoBrush)
+        painter.drawPolygon(G.QPolygonF([C.QPointF(x, y) for x, y in points]))
+        painter.restore()
 
     def _paint_folder(self, painter, option, index, view):
         item = W.QStyleOptionViewItem(option)
@@ -1098,7 +1146,12 @@ class LibraryItemDelegate(W.QStyledItemDelegate):
         view.style().drawControl(W.QStyle.ControlElement.CE_ItemViewItem, item, painter, view)
         row = option.rect
         thumb = C.QRect(row.left() + 8, row.center().y() - 21, 72, 42)
-        if index.data(CLIP_THUMBNAIL_ROLE):
+        text_end = view.favorite_rect(row).left() - 5
+        x = thumb.right() + 9
+        if text_end - x < 42:
+            # Keep both actions clear of the preview in a narrow split pane.
+            x = thumb.left()
+        elif index.data(CLIP_THUMBNAIL_ROLE):
             thumbnail.paint(painter, thumb)
         else:
             painter.save()
@@ -1108,8 +1161,7 @@ class LibraryItemDelegate(W.QStyledItemDelegate):
             painter.drawRoundedRect(thumb, 6, 6)
             thumbnail.paint(painter, C.QRect(thumb.center() - C.QPoint(11, 11), C.QSize(22, 22)))
             painter.restore()
-        x = thumb.right() + 9
-        width = max(0, view.delete_rect(row).left() - x - 5)
+        width = max(0, text_end - x)
         painter.save()
         painter.setClipRect(row)
         font = ui_font(16, G.QFont.Weight.DemiBold)
@@ -1121,13 +1173,15 @@ class LibraryItemDelegate(W.QStyledItemDelegate):
         font.setWeight(G.QFont.Weight.Normal)
         painter.setFont(font)
         painter.setPen(G.QColor('#726583' if glass.is_light() else '#cbb4db'))
-        painter.drawText(C.QRect(x, row.center().y() + 3, width, 19), C.Qt.AlignmentFlag.AlignVCenter, modified)
+        painter.drawText(C.QRect(x, row.center().y() + 3, width, 19), C.Qt.AlignmentFlag.AlignVCenter,
+                         painter.fontMetrics().elidedText(modified, C.Qt.TextElideMode.ElideRight, width))
         painter.restore()
 
 
 
 class DragList(W.QListWidget):
     deleteRequested = C.Signal(object)
+    favoriteRequested = C.Signal(object)
     pathsDropped = C.Signal(list, object)
     focused = C.Signal()
     commandRequested = C.Signal(str)
@@ -1148,6 +1202,7 @@ class DragList(W.QListWidget):
         self.hover_index = C.QPersistentModelIndex()
         self.drop_index = C.QPersistentModelIndex()
         self._delete_press = None
+        self._favorite_press = None
         self._drag_scroll = C.QTimer(self)
         self._drag_scroll.setInterval(55)
         self._drag_scroll.timeout.connect(self._scroll_during_drag)
@@ -1158,6 +1213,7 @@ class DragList(W.QListWidget):
         self._wheel_scroll.setEasingCurve(C.QEasingCurve.Type.OutCubic)
         self._folder_trash = None
         bar.valueChanged.connect(self._update_hover)
+        bar.sliderPressed.connect(self._wheel_scroll.stop)
         bar.actionTriggered.connect(self._wheel_scroll.stop)
         bar.rangeChanged.connect(self._wheel_scroll.stop)
 
@@ -1174,7 +1230,12 @@ class DragList(W.QListWidget):
             step = bar.pageStep()
         animation = self._wheel_scroll
         running = animation.state() == C.QAbstractAnimation.State.Running
-        origin = animation.endValue() if running else bar.value()
+        origin = bar.value()
+        if running:
+            if (animation.endValue() - origin) * delta < 0:
+                origin = animation.endValue()
+            else:
+                animation.stop()
         target = max(bar.minimum(), min(origin - round(delta * step / 120), bar.maximum()))
         if target != origin:
             animation.stop()
@@ -1189,6 +1250,16 @@ class DragList(W.QListWidget):
             right = min(row.right(), self.viewport().rect().right())
             return C.QRect(right - 29, row.center().y() - 10, 24, 24)
         return C.QRect(row.right() - 29, row.center().y() - 12, 24, 24)
+
+    def favorite_rect(self, row):
+        return self.delete_rect(row).translated(-24, 0)
+
+    def _favorite_at(self, pos):
+        item = self.itemAt(pos)
+        if (item and item.data(CLIP_MODIFIED_ROLE) is not None
+                and self.favorite_rect(self.visualItemRect(item)).contains(pos)):
+            return item
+        return None
 
     def enable_folder_trash(self):
         button = W.QToolButton(self.viewport())
@@ -1256,6 +1327,10 @@ class DragList(W.QListWidget):
             if event.type() == C.QEvent.Type.ToolTip and self._delete_at(pos):
                 W.QToolTip.showText(event.globalPos(), 'Удалить', self.viewport())
                 return True
+            if event.type() == C.QEvent.Type.ToolTip and (item := self._favorite_at(pos)):
+                text = 'Убрать из избранного' if item.data(CLIP_FAVORITE_ROLE) else 'В избранное'
+                W.QToolTip.showText(event.globalPos(), text, self.viewport())
+                return True
         return super().viewportEvent(event)
 
     def resizeEvent(self, event):
@@ -1266,6 +1341,13 @@ class DragList(W.QListWidget):
         self._wheel_scroll.stop()
         pos = event.position().toPoint()
         self._delete_press = None
+        self._favorite_press = None
+        if event.button() == C.Qt.MouseButton.LeftButton:
+            favorite = self._favorite_at(pos)
+            if favorite is not None:
+                self._favorite_press = favorite.data(C.Qt.ItemDataRole.UserRole)
+                event.accept()
+                return
         item = self._delete_at(pos)
         if (event.button() == C.Qt.MouseButton.LeftButton
                 and event.modifiers() == C.Qt.KeyboardModifier.NoModifier
@@ -1294,6 +1376,13 @@ class DragList(W.QListWidget):
         super().keyPressEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if self._favorite_press is not None and event.button() == C.Qt.MouseButton.LeftButton:
+            path, self._favorite_press = self._favorite_press, None
+            item = self._favorite_at(event.position().toPoint())
+            event.accept()
+            if item and item.data(C.Qt.ItemDataRole.UserRole) == path:
+                self.favoriteRequested.emit(item)
+            return
         if self._delete_press is not None and event.button() == C.Qt.MouseButton.LeftButton:
             path = self._delete_press
             self._delete_press = None
@@ -1306,7 +1395,8 @@ class DragList(W.QListWidget):
         super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event):
-        if event.button() == C.Qt.MouseButton.LeftButton and self._delete_at(event.position().toPoint()):
+        pos = event.position().toPoint()
+        if event.button() == C.Qt.MouseButton.LeftButton and (self._delete_at(pos) or self._favorite_at(pos)):
             event.accept()
             return
         super().mouseDoubleClickEvent(event)
@@ -1334,18 +1424,24 @@ class DragList(W.QListWidget):
 
     def dragMoveEvent(self, event):
         pos = event.position().toPoint()
-        target = self.indexAt(pos)
-        self.drop_index = C.QPersistentModelIndex(target)
+        item = self.itemAt(pos)
+        can_drop = self._can_drop_on(event, item)
+        self.drop_index = C.QPersistentModelIndex(self.indexAt(pos)) if can_drop else C.QPersistentModelIndex()
         self.viewport().update()
         if self._scroll_direction(pos):
             if not self._drag_scroll.isActive():
                 self._drag_scroll.start()
         else:
             self._drag_scroll.stop()
-        if target.isValid():
+        if can_drop:
             self.dragEnterEvent(event)
         else:
             event.ignore()
+
+    def _can_drop_on(self, event, item):
+        source = event.source()
+        return (item is not None and isinstance(source, DragList) and event.mimeData().hasUrls()
+                and (source is not self or item.data(ROOT_FOLDER_ROLE)))
 
     def dragLeaveEvent(self, event):
         self._drag_scroll.stop()
@@ -1358,7 +1454,7 @@ class DragList(W.QListWidget):
         self.drop_index = C.QPersistentModelIndex()
         self.viewport().update()
         item = self.itemAt(event.position().toPoint())
-        if item is None or not isinstance(event.source(), DragList) or not event.mimeData().hasUrls():
+        if not self._can_drop_on(event, item):
             event.ignore()
             return
         paths = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
@@ -1501,13 +1597,10 @@ class TrimSeekBar(W.QWidget):
         lx, hx = self._x_for(self._low), self._x_for(self._high)
         # Маркеры находятся над дорожкой. Их верхняя зона захвата
         # отделена по высоте от круглого бегунка, даже когда тот у самой границы.
-        near_y = abs(y - cy) <= self.HANDLE_H / 2 + 8
         marker_dx = self.HIT_W / 2 + 2
-        if near_y and y < cy - 4:
-            if abs(x - lx) <= marker_dx:
-                return 'low'
-            if abs(x - hx) <= marker_dx:
-                return 'high'
+        if cy - 21 <= y <= cy - 4 and min(abs(x - lx), abs(x - hx)) <= marker_dx:
+            # At equal positions the two halves still allow either end to move.
+            return 'low' if x < (lx + hx) / 2 else 'high'
         if (x - px) ** 2 + (y - cy) ** 2 <= (self.BALL_R + 4) ** 2:
             return 'ball'
         return 'track'
@@ -2121,7 +2214,8 @@ def grab_first_frame(ffmpeg, path, process, flags, *, thumbnail=False):
     encode/decode, no temp folder and no file round-trip."""
     # Replay clips may contain a GOP of preroll before the visible start.
     # For the list only, skip straight to a visible keyframe.
-    decode = ['-threads', '1', '-skip_frame', 'nokey'] if thumbnail else ['-threads', '2']
+    decode = (['-threads', '1', '-skip_frame', 'nokey', '-probesize', '256k',
+               '-analyzeduration', '100000'] if thumbnail else ['-threads', '2'])
     cmd = [
         ffmpeg, '-hide_banner', '-loglevel', 'error', *decode, '-i', str(path),
         '-map', '0:v:0', '-frames:v', '1', '-an', '-sn'
@@ -2140,6 +2234,34 @@ def grab_first_frame(ffmpeg, path, process, flags, *, thumbnail=False):
             return image, ''
     detail = stderr.decode('utf-8', errors='replace').strip()
     return None, (detail.splitlines()[-1] if detail else f'FFmpeg завершился с кодом {returncode}')
+
+
+def thumbnail_strip(ffmpeg, requests, process, flags):
+    """Decode a few independent first frames in one process, in input order."""
+    width, height = THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT
+    args = [ffmpeg, '-nostdin', '-loglevel', 'error', '-filter_complex_threads', '1']
+    filters = []
+    for i, (_, path, _) in enumerate(requests):
+        args.extend(['-threads', '1', '-skip_frame', 'nokey', '-probesize', '256k',
+                     '-analyzeduration', '100000', '-i', str(path)])
+        filters.append(f'[{i}:v:0]trim=end_frame=1,setpts=PTS-STARTPTS,'
+                       f'scale={width}:{height}:force_original_aspect_ratio=decrease,'
+                       f'format=rgb24,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=0x201331,'
+                       f'setsar=1[v{i}]')
+    count = len(requests)
+    filters.append(''.join(f'[v{i}]' for i in range(count)) + f'vstack=inputs={count}:shortest=1[out]')
+    args.extend(['-filter_complex', ';'.join(filters), '-map', '[out]', '-frames:v', '1',
+                 '-threads', '1', '-f', 'image2pipe', '-vcodec', 'ppm', '-'])
+    try:
+        result = process.run(args, flags, timeout=3)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if not result or result[0] or not result[1]:
+        return None
+    strip = G.QImage.fromData(result[1])
+    if strip.size() != C.QSize(width, height * count):
+        return None
+    return [strip.copy(0, i * height, width, height) for i in range(count)]
 
 
 class StillFrameProcess:
@@ -2520,8 +2642,11 @@ def make_playback_icon(playing, color, size=PLAYBACK_ICON_SIZE):
     painter.setPen(C.Qt.PenStyle.NoPen)
     painter.setBrush(G.QColor(color))
     if playing:
-        for x in (0.25, 0.56):
-            painter.drawRoundedRect(C.QRectF(x, 0.10, 0.19, 0.80), 0.095, 0.095)
+        pen = G.QPen(G.QColor(color), 0.19)
+        pen.setCapStyle(C.Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        for x in (0.345, 0.655):
+            painter.drawLine(C.QPointF(x, 0.23), C.QPointF(x, 0.77))
     else:
         path = G.QPainterPath(C.QPointF(0.20, 0.19))
         path.quadTo(0.20, 0.07, 0.31, 0.13)
@@ -2576,6 +2701,9 @@ class LibraryUndoNotice(W.QFrame):
             title = f'Удалено элементов: {count}'
         else:
             title = 'Клип удалён' if count == 1 else f'Удалено клипов: {count}'
+        self.show_title(title)
+
+    def show_title(self, title):
         self.title.setText(title)
         self.animation.stop()
         self.progress.setValue(1000)
@@ -2595,6 +2723,8 @@ class LibraryUndoNotice(W.QFrame):
 
 
 class Library(glass.GlassWindow):
+    scan_ready = C.Signal(object, object)
+    transfer_ready = C.Signal(object)
     MAX_THUMBNAIL_ICONS = 48
     THUMBNAIL_WORKERS = 3
 
@@ -2603,8 +2733,17 @@ class Library(glass.GlassWindow):
 
         super().__init__(0)
         self.setObjectName('library')
+        self._scans = {}
+        self._transferring = False
+        self.scan_ready.connect(self._receive_scan, C.Qt.ConnectionType.QueuedConnection)
+        self.transfer_ready.connect(self._finish_transfer, C.Qt.ConnectionType.QueuedConnection)
         self.owner = owner
         self._closed = False
+        favorites = owner.cfg.get('library_favorites', [])
+        self._favorites = set()
+        if isinstance(favorites, list):
+            self._favorites = {Path(path) for path in favorites
+                               if isinstance(path, str) and Path(path).is_absolute()}
         self._preview_process = None
         self._preview_jobs = 0  # at most one first-frame worker
         self._preview_pending = None
@@ -2615,6 +2754,7 @@ class Library(glass.GlassWindow):
         self._thumbnail_request = None
         self._thumbnail_items = {}
         self._thumbnail_failures = set()
+        self._thumbnail_retried = set()
         self._thumbnail_placeholder = glass.icon('record', '#ae8ce8', 22)
         threading.Thread(target=self._frame_cache.prune, name='ClipTool-frame-cache', daemon=True).start()
         self._preview_timer = C.QTimer(self)
@@ -2707,9 +2847,10 @@ class Library(glass.GlassWindow):
         ll.addWidget(folder_label)
         self.mode = DetailCombo()
         self.mode.setMinimumContentsLength(6)
-        self.mode.addItems(['Клипы', 'Записи'])
+        self.mode.addItems(['Клипы', 'Записи', 'Избранное'])
         ll.addWidget(self.mode)
         folders_title = W.QLabel('Папки')
+        self.folders_title = folders_title
         folders_title.setProperty('themeRole', 'sectionLabel')
         ll.addWidget(folders_title)
         self.folders = DragList()
@@ -2718,6 +2859,9 @@ class Library(glass.GlassWindow):
         self.folders.setAcceptDrops(True)
         self.folders.viewport().setAcceptDrops(True)
         ll.addWidget(self.folders, 1)
+        self._favorites_spacer = W.QWidget(left)
+        self._favorites_spacer.hide()
+        ll.addWidget(self._favorites_spacer, 1)
         split.addWidget(left)
         self.left_panel = left
 
@@ -2730,6 +2874,10 @@ class Library(glass.GlassWindow):
         files_title.setProperty('themeRole', 'sectionLabel')
         ml.addWidget(files_title)
         self.files = DragList()
+        # Allow a title plus both actions even with a visible scrollbar.
+        self.files.setMinimumWidth(188)
+        # Batched resets the scroll range to the first batch on every icon change.
+        self.files.setLayoutMode(W.QListView.LayoutMode.SinglePass)
         self.files.setIconSize(C.QSize(72, 42))
         self.files.setSpacing(4)
         self._thumbnail_timer = C.QTimer(self)
@@ -2737,6 +2885,9 @@ class Library(glass.GlassWindow):
         self._thumbnail_timer.setInterval(16)
         self._thumbnail_timer.timeout.connect(lambda: self._run_prefetch(decode=False))
         self.files.verticalScrollBar().valueChanged.connect(self._schedule_thumbnails)
+        self.files.verticalScrollBar().sliderPressed.connect(self._stop_prefetch)
+        self.files.verticalScrollBar().sliderReleased.connect(self._schedule_thumbnails)
+        self.files._wheel_scroll.finished.connect(self._schedule_thumbnails)
         self._active_list = self.files
         ml.addWidget(self.files, 1)
         split.addWidget(mid)
@@ -2843,7 +2994,7 @@ class Library(glass.GlassWindow):
         ctrl.addWidget(self.time_label)
         self.trim_info = W.QLabel('')
         self.trim_info.setProperty('themeRole', 'muted')
-        self.trim_info.setSizePolicy(W.QSizePolicy.Policy.Ignored, W.QSizePolicy.Policy.Preferred)
+        self.trim_info.setSizePolicy(W.QSizePolicy.Policy.Minimum, W.QSizePolicy.Policy.Preferred)
         ctrl.addWidget(self.trim_info, 1)
         vol = AnimatedSlider()
         vol.setRange(0, 100)
@@ -2852,7 +3003,8 @@ class Library(glass.GlassWindow):
         volume_title = W.QLabel('Громкость')
         volume_title.setProperty('themeRole', 'sectionLabel')
         ctrl.addWidget(volume_title)
-        vol.setFixedWidth(110)
+        vol.setMinimumWidth(68)
+        vol.setMaximumWidth(110)
         ctrl.addWidget(vol)
         volume_label = W.QLabel(f'{volume}%')
         volume_label.setProperty('themeRole', 'readingValue')
@@ -2915,6 +3067,11 @@ class Library(glass.GlassWindow):
             handle.setEnabled(False)
             handle.setCursor(C.Qt.CursorShape.ArrowCursor)
 
+        self._unstarred = set()
+        self._favorite_notice = LibraryUndoNotice(self)
+        self._favorite_notice.undo.connect(self._restore_stars)
+        self._favorite_notice.expired.connect(self._forget_stars)
+        self.mode.currentIndexChanged.connect(self._forget_stars)
         self._undo_notice = LibraryUndoNotice(self)
         self._undo_notice.undo.connect(self._undo_deletions)
         self._undo_notice.expired.connect(self._commit_deletions)
@@ -2931,6 +3088,7 @@ class Library(glass.GlassWindow):
         self.files.currentItemChanged.connect(self._sync_clip)
         self.files.itemSelectionChanged.connect(self._sync_clip)
         self.folders.pathsDropped.connect(self._move_paths)
+        self.files.favoriteRequested.connect(self._toggle_favorite)
         for view in (self.folders, self.files):
             view.deleteRequested.connect(self._delete_item)
             view.commandRequested.connect(lambda command, view=view: self._list_command(view, command))
@@ -2957,6 +3115,8 @@ class Library(glass.GlassWindow):
         super().resizeEvent(event)
         if hasattr(self, '_undo_notice') and self._undo_notice.isVisible():
             self._undo_notice.reposition()
+        if hasattr(self, '_favorite_notice') and self._favorite_notice.isVisible():
+            self._position_star_notice()
 
     def eventFilter(self, obj, event):
         if event.type() in (C.QEvent.Type.Show, C.QEvent.Type.Resize) and obj is self.files.viewport():
@@ -3160,7 +3320,10 @@ class Library(glass.GlassWindow):
     def _refresh_from_disk(self):
         dirty = self._dirty_library_dirs
         self._dirty_library_dirs = set()
-        if self._closed or self._deleting_folders:
+        if self._closed or self._deleting_folders or self._transferring:
+            return
+        if self.mode.currentIndex() == LIBRARY_FAVORITES:
+            self.load_files(None, preserve_selection=True)
             return
         # A new clip in a known directory does not require walking the library.
         # Any change to its subdirectories still goes through refresh(), which
@@ -3199,32 +3362,73 @@ class Library(glass.GlassWindow):
         if directories - watching:
             self._folder_watcher.addPaths(sorted(directories - watching))
 
+    def _cancel_scan(self, kind):
+        previous = self._scans.pop(kind, None)
+        if previous:
+            previous[0].set()
+
+    def _scan(self, kind, query, apply):
+        self._cancel_scan(kind)
+        token = threading.Event()
+        self._scans[kind] = token, apply
+        def run():
+            try:
+                result = query(token)
+            except Exception as exc:
+                result = exc
+            if not token.is_set():
+                try:
+                    self.scan_ready.emit((kind, token), result)
+                except RuntimeError:
+                    pass  # The window closed while the signal was being queued.
+        threading.Thread(target=run, name='ClipTool-scan-' + kind, daemon=True).start()
+
+    def _receive_scan(self, request, result):
+        kind, token = request
+        if token.is_set() or self._closed:
+            return
+        _, apply = self._scans.pop(kind)
+        if isinstance(result, Exception):
+            show_warning(self, 'Библиотека', str(result))
+        elif not self._deleting_folders and not self._transferring:
+            apply(result)
+
     def refresh(self, *_, folder=None, preserve_selection=False):
         if self._deleting_folders:
             return
+        self._cancel_scan('folders')
+        self._cancel_scan('files')
         self._dirty_library_dirs.clear()
+        favorites = self.mode.currentIndex() == LIBRARY_FAVORITES
+        self.folders_title.setVisible(not favorites)
+        self.folders.setVisible(not favorites)
+        self._favorites_spacer.setVisible(favorites)
+        if favorites:
+            self._active_list = self.files
+            with C.QSignalBlocker(self.folders):
+                self.folders.clear()
+            self.load_files(None, preserve_selection=preserve_selection)
+            return
         recordings = rec.recordings_dir(self.owner.cfg).resolve()
-        showing_recordings = bool(self.mode.currentIndex())
+        showing_recordings = self.mode.currentIndex() == 1
         base = recordings if showing_recordings else Path(self.owner.cfg['save_dir']).resolve()
         if not showing_recordings:
             for stage in base.parent.glob('.cliptool-undo-*'):
                 if UNDO_FOLDER_PATTERN.fullmatch(stage.name):
                     self._recover_staged_item(stage, expected=base.name)
-        selected = {self._item_path(item) for item in self.folders.selectedItems()} if preserve_selection else set()
-        watched = set()
-        library_children = {}
-        # If the configured folder does not yet exist, notice when it is created.
-        parent = base
-        while not parent.is_dir() and parent != parent.parent:
-            parent = parent.parent
-        if parent.is_dir():
-            watched.add(str(parent))
-        if not preserve_selection:
-            self.select(None)
-        with C.QSignalBlocker(self.folders):
-            self.folders.clear()
-            preferred = None
+        def scan(cancel):
+            paths, stages = [], []
+            watched = set()
+            library_children = {}
+            # If the configured folder does not yet exist, notice when it is created.
+            parent = base
+            while not parent.is_dir() and parent != parent.parent:
+                parent = parent.parent
+            if parent.is_dir():
+                watched.add(str(parent))
             for directory, subdirs, _ in os.walk(base):
+                if cancel.is_set():
+                    return None
                 watched.add(directory)
                 parent = Path(directory)
                 library_children[parent] = {name for name in subdirs
@@ -3238,25 +3442,49 @@ class Library(glass.GlassWindow):
                         if not showing_recordings and (path.resolve() if link else path) == recordings:
                             continue
                         if not link and UNDO_FOLDER_PATTERN.fullmatch(name):
-                            self._recover_staged_item(path)
+                            stages.append(path)
                             continue
                         if not link and EXPORT_FOLDER_PATTERN.fullmatch(name):
                             continue
                     except (OSError, RuntimeError):
                         continue
-                    item = W.QListWidgetItem(str(path.relative_to(base)))
-                    item.setData(C.Qt.ItemDataRole.UserRole, str(path))
-                    self.folders.addItem(item)
-                    if path == folder:
-                        preferred = item
-                    # Keep aliases available without recursing through them.
+                    paths.append(path)
                     if not link:
                         descendants.append(name)
                 subdirs[:] = descendants
             try:
-                has_root_videos = any(path.is_file() for path in base.glob('*.mp4'))
+                root_videos = any(path.is_file() for path in base.glob('*.mp4'))
             except OSError:
-                has_root_videos = False
+                root_videos = False
+            return paths, stages, watched, library_children, root_videos
+
+        if not preserve_selection:
+            self.select(None)
+            with C.QSignalBlocker(self.folders):
+                self.folders.clear()
+            self._thumbnail_items.clear()
+            self._listed_clips = []
+            self._open_folder = None
+            self.files.clear()
+        self._scan('folders', scan, lambda data: self._apply_folders(
+            base, showing_recordings, folder, preserve_selection, data))
+
+    def _apply_folders(self, base, showing_recordings, folder, preserve_selection, data):
+        paths, stages, watched, library_children, has_root_videos = data
+        for stage in stages:
+            self._recover_staged_item(stage)
+        if preserve_selection:
+            folder = self._open_folder or folder
+        selected = {self._item_path(item) for item in self.folders.selectedItems()} if preserve_selection else set()
+        with C.QSignalBlocker(self.folders):
+            self.folders.clear()
+            preferred = None
+            for path in paths:
+                item = W.QListWidgetItem(str(path.relative_to(base)))
+                item.setData(C.Qt.ItemDataRole.UserRole, str(path))
+                self.folders.addItem(item)
+                if path == folder:
+                    preferred = item
             if has_root_videos:
                 item = W.QListWidgetItem(base.name or str(base))
                 item.setData(C.Qt.ItemDataRole.UserRole, str(base))
@@ -3279,13 +3507,94 @@ class Library(glass.GlassWindow):
         self.folders._position_folder_trash()
         self.load_files(self.folders.currentItem(), preserve_selection=preserve_selection)
 
+    @staticmethod
+    def _favorite_entries(paths, cancel):
+        entries, watched = [], set()
+        for path in paths:
+            if cancel.is_set():
+                return None
+            folder = path.parent
+            while not folder.is_dir() and folder != folder.parent:
+                folder = folder.parent
+            if folder.is_dir():
+                watched.add(str(folder))
+                if folder.parent.is_dir():
+                    watched.add(str(folder.parent))
+            try:
+                info = path.stat()
+            except OSError:
+                continue
+            if S_ISREG(info.st_mode):
+                entries.append((info.st_mtime_ns, path))
+        entries.sort(key=lambda entry: (entry[0], str(entry[1]).casefold()), reverse=True)
+        return entries, watched
+
+    def _set_favorites(self, paths):
+        if paths != self._favorites:
+            self._favorites = paths
+            self.owner.cfg['library_favorites'] = sorted(map(str, paths), key=str.casefold)
+            self.owner.persist()
+
+    def _position_star_notice(self):
+        notice = self._favorite_notice
+        notice.reposition()
+        if self._undo_notice.isVisible():
+            notice.move(notice.x(), max(0, self._undo_notice.y() - notice.height() - 8))
+
+    def _forget_stars(self, *_):
+        self._unstarred.clear()
+        self._favorite_notice.dismiss()
+        self._undo_shortcut.setEnabled(bool(self._pending_deletions))
+
+    def _restore_stars(self):
+        paths = {path for path in self._unstarred if path.is_file()}
+        self._forget_stars()
+        if paths:
+            self._set_favorites(self._favorites | paths)
+            self.load_files(None, preserve_selection=True)
+
+    def _toggle_favorite(self, item):
+        path = self._item_path(item)
+        if not path:
+            return
+        if self.mode.currentIndex() == LIBRARY_FAVORITES:
+            if path not in self._favorites:
+                return
+            self._set_favorites(self._favorites - {path})
+            self._unstarred.add(path)
+            count = len(self._unstarred)
+            title = 'Убрано из избранного' if count == 1 else f'Убрано из избранного: {count}'
+            self._favorite_notice.show_title(title)
+            self._position_star_notice()
+            self._undo_shortcut.setEnabled(True)
+            self.load_files(None, preserve_selection=True)
+        else:
+            self._set_favorites(self._favorites ^ {path})
+            item.setData(CLIP_FAVORITE_ROLE, path in self._favorites)
+
+    def _update_favorite_paths(self, changes):
+        if not self._favorites or not changes:
+            return
+        updated = set()
+        changes = sorted(changes, key=lambda pair: len(pair[0].parts), reverse=True)
+        for path in self._favorites:
+            for source, target in changes:
+                if path.is_relative_to(source):
+                    if target is not None:
+                        updated.add(target / path.relative_to(source))
+                    break
+            else:
+                updated.add(path)
+        self._set_favorites(updated)
+
     def _clip_item(self, modified, path):
         item = W.QListWidgetItem(path.stem)
-        item.setToolTip(path.name)
+        item.setToolTip(str(path) if self.mode.currentIndex() == LIBRARY_FAVORITES else path.name)
         item.setData(C.Qt.ItemDataRole.UserRole, str(path))
         stamp = C.QDateTime.fromMSecsSinceEpoch(modified // 1_000_000)
         item.setData(CLIP_MODIFIED_ROLE, stamp.toString('dd.MM · HH:mm'))
         item.setData(CLIP_STAMP_ROLE, modified)
+        item.setData(CLIP_FAVORITE_ROLE, path in self._favorites)
         item.setSizeHint(C.QSize(0, CLIP_ROW_HEIGHT))
         item.setIcon(self._thumbnail_placeholder)
         return item
@@ -3293,12 +3602,47 @@ class Library(glass.GlassWindow):
     def load_files(self, item, *_, preserve_selection=False, entries=None):
         folder = self._item_path(item)
         preserve_selection = preserve_selection and folder == self._open_folder
-        changed = entries if entries is not None else (recent_mp4_files(folder) if folder is not None else [])
+        self._cancel_scan('files')
+        if self.mode.currentIndex() == LIBRARY_FAVORITES:
+            paths = tuple(self._favorites)
+            def loaded(data):
+                changed, self._library_dirs = data
+                self._apply_files(folder, changed, preserve_selection)
+            self._scan('files', lambda cancel: Library._favorite_entries(paths, cancel), loaded)
+            return
+        elif entries is None and folder is not None:
+            if folder != self._open_folder:
+                self._open_folder = folder
+                self.select(None)
+                self._thumbnail_items.clear()
+                self._listed_clips = []
+                self.files.clear()
+            self._watch_library_dirs()
+            self._scan('files', lambda cancel: recent_mp4_files(folder, cancel),
+                       lambda rows: self._apply_files(folder, rows, preserve_selection))
+            return
+        else:
+            changed = entries or []
+        self._apply_files(folder, changed, preserve_selection)
+
+    def _apply_files(self, folder, changed, preserve_selection):
         if preserve_selection and changed == self._listed_clips:
             self._sync_clip()
             self._watch_library_dirs()
             return
+        # Most directory notifications just prepend one newly saved clip.
+        previous = self._listed_clips
         self._listed_clips = changed
+        added = len(changed) - len(previous)
+        if (preserve_selection and previous and 0 < added <= 32
+                and self.files.count() == len(previous) and changed[added:] == previous):
+            with C.QSignalBlocker(self.files):
+                for modified, path in reversed(changed[:added]):
+                    self.files.insertItem(0, self._clip_item(modified, path))
+            self._sync_clip()
+            self._watch_library_dirs()
+            self._schedule_thumbnails()
+            return
         selected = {self._item_path(clip) for clip in self.files.selectedItems()} if preserve_selection else set()
         current = self._item_path(self.files.currentItem()) if preserve_selection else None
         bar = self.files.verticalScrollBar()
@@ -3307,6 +3651,7 @@ class Library(glass.GlassWindow):
                       for path, clip in self._thumbnail_items.items()} if preserve_selection else {}
         self._thumbnail_items.clear()
         self._thumbnail_failures.clear()
+        self._thumbnail_retried.clear()
         self._open_folder = folder
         with C.QSignalBlocker(self.files):
             self.files.clear()
@@ -3338,13 +3683,21 @@ class Library(glass.GlassWindow):
 
     def _show_edited_clip(self, out, *, replaced=None, renamed=False, preview=None):
         """Update only the edited row. The directory watcher reconciles external changes."""
-        if self._closed or self._open_folder != out.parent:
+        if replaced is not None and replaced != out:
+            self._update_favorite_paths([(replaced, out)])
+        if self._closed:
+            return
+        if self.mode.currentIndex() == LIBRARY_FAVORITES:
+            self.load_files(None, preserve_selection=True)
+            return
+        if self._open_folder != out.parent:
             return
         try:
             modified = out.stat().st_mtime_ns
         except OSError:
             self.load_files(self.folders.currentItem(), preserve_selection=True)
             return
+        self._cancel_scan('files')
         self._stop_prefetch()
         icon = None
         with C.QSignalBlocker(self.files):
@@ -3396,15 +3749,20 @@ class Library(glass.GlassWindow):
         return G.QIcon(tile)
 
     def _set_thumbnail_icon(self, item, path, icon):
-        item.setIcon(icon)
-        item.setData(CLIP_THUMBNAIL_ROLE, True)
+        self._paint_thumbnail(item, icon, True)
         self._thumbnail_items.pop(path, None)
         self._thumbnail_items[path] = item
         if len(self._thumbnail_items) > self.MAX_THUMBNAIL_ICONS:
             oldest = next(iter(self._thumbnail_items))
             old_item = self._thumbnail_items.pop(oldest)
-            old_item.setIcon(self._thumbnail_placeholder)
-            old_item.setData(CLIP_THUMBNAIL_ROLE, False)
+            self._paint_thumbnail(old_item, self._thumbnail_placeholder, False)
+
+    def _paint_thumbnail(self, item, icon, ready):
+        # Rows have fixed dimensions. Only their pixels change.
+        with C.QSignalBlocker(self.files.model()):
+            item.setIcon(icon)
+            item.setData(CLIP_THUMBNAIL_ROLE, ready)
+        self.files.viewport().update(self.files.visualItemRect(item))
 
     def _receive_thumbnail(self, request, image):
         if self._closed or not self.files.isVisible():
@@ -3414,7 +3772,12 @@ class Library(glass.GlassWindow):
         if item is None or self._item_path(item) != path or item.data(CLIP_STAMP_ROLE) != modified:
             return
         if image is None:
-            self._thumbnail_failures.add((path, modified))
+            key = path, modified
+            if key in self._thumbnail_retried:
+                self._thumbnail_failures.add(key)
+            else:
+                self._thumbnail_retried.add(key)
+                self._prefetch_timer.start()
         elif not item.data(CLIP_THUMBNAIL_ROLE):
             self._set_thumbnail_icon(item, path, self._thumbnail_icon(image))
 
@@ -3464,16 +3827,16 @@ class Library(glass.GlassWindow):
         unique = dict.fromkeys(paths)
         return [path for path in unique if all(parent not in unique for parent in path.parents)]
 
-    def _library_root(self):
-        if self.mode.currentIndex():
+    def _configured_library_root(self):
+        if self.mode.currentIndex() == 1:
             return rec.recordings_dir(self.owner.cfg).resolve()
         return Path(self.owner.cfg['save_dir']).resolve()
 
     def _destination(self, view=None):
         if view is self.folders:
             item = self._selected_item(self.folders)
-            return self._item_path(item) or self._library_root()
-        return self._open_folder or self._library_root()
+            return self._item_path(item) or self._configured_library_root()
+        return self._open_folder or self._configured_library_root()
 
     def _list_command(self, view, command):
         self._activate_list(view)
@@ -3488,7 +3851,8 @@ class Library(glass.GlassWindow):
         elif command in ('cut', 'copy'):
             self._set_file_clipboard(self._top_level_paths(paths), cut=command == 'cut')
         elif command == 'paste':
-            self._paste_files(self._destination(view))
+            if self.mode.currentIndex() != LIBRARY_FAVORITES:
+                self._paste_files(self._destination(view))
         elif command == 'delete':
             self._delete_paths(self._selected_paths(view, for_delete=True), folders=view is self.folders)
         elif command == 'rename' and len(paths) == 1:
@@ -3518,14 +3882,26 @@ class Library(glass.GlassWindow):
 
     def _paste_files(self, folder):
         paths, cut = self._file_clipboard()
-        done = self._transfer_paths(paths, folder, move=cut)
-        if done and cut:
+        self._transfer_paths(paths, folder, move=cut, clipboard=paths if cut else None)
+
+    def _finish_transfer(self, result):
+        folder, move, paths, done, action, errors = result
+        self._transferring = False
+        self.setEnabled(True)
+        if done and paths and self._file_clipboard() == (paths, True):
             remaining = [path for path in paths
                          if path not in done and all(parent not in done for parent in path.parents)]
             if remaining:
                 self._set_file_clipboard(remaining, cut=True)
             else:
                 self._clipboard.clear()
+        if move and done:
+            self._update_favorite_paths([(path, folder / path.name) for path in done])
+        if not self._closed:
+            self.refresh(folder=folder)
+        if errors:
+            show_warning(self.owner if self._closed else self, action, '\n'.join(errors))
+        self._release_if_closed()
 
     @staticmethod
     def _video_stem(text):
@@ -3569,7 +3945,34 @@ class Library(glass.GlassWindow):
         except OSError as exc:
             self._sync_clip()
             return show_warning(self, 'Не удалось переименовать', str(exc))
-        self.refresh(folder=target)
+        self._update_favorite_paths([(path, target)])
+        base = self._configured_library_root()
+        if path.parent == base and self.mode.currentIndex() == 1:
+            game = core._ClipFolderName(path.name, "recording:" + path.name)
+            _, key, routes = core._clip_folder_route(base, game)
+            core._remember_clip_folder(target, key, routes)
+        if self._library_root != base or self._scans.get('folders'):
+            self.refresh(folder=target)
+            return
+        with C.QSignalBlocker(self.folders):
+            for row in range(self.folders.count()):
+                item = self.folders.item(row)
+                old = self._item_path(item)
+                if old and old.is_relative_to(path):
+                    new = target / old.relative_to(path)
+                    item.setData(C.Qt.ItemDataRole.UserRole, str(new))
+                    item.setText(str(new.relative_to(base)))
+                    if new == target:
+                        self.folders.setCurrentItem(item)
+        def moved(old):
+            return target / old.relative_to(path) if old.is_relative_to(path) else old
+        self._library_dirs = {str(moved(Path(d))) for d in self._library_dirs}
+        self._library_children = {moved(d): names for d, names in self._library_children.items()}
+        siblings = self._library_children.get(path.parent)
+        if siblings is not None:
+            siblings.discard(path.name)
+            siblings.add(target.name)
+        self.load_files(self.folders.currentItem())
 
     def _delete_current(self):
         self._delete_paths(self._selected_paths(self._active_list, for_delete=True),
@@ -3710,6 +4113,8 @@ class Library(glass.GlassWindow):
             self._undo_shortcut.setEnabled(True)
             self._undo_notice.begin(len(self._pending_deletions),
                                     sum(folder for _, _, folder in self._pending_deletions))
+            if self._unstarred:
+                self._position_star_notice()
 
     @staticmethod
     def _trash_path(path):
@@ -3755,7 +4160,7 @@ class Library(glass.GlassWindow):
 
     def _finish_pending_deletions(self, *, restore):
         pending, self._pending_deletions = self._pending_deletions, []
-        self._undo_shortcut.setEnabled(False)
+        self._undo_shortcut.setEnabled(bool(self._unstarred))
         self._undo_notice.dismiss()
         if not pending:
             return
@@ -3782,6 +4187,7 @@ class Library(glass.GlassWindow):
             except OSError as exc:
                 failed.append(source)
                 errors.append(f'{original.name} — {exc}')
+        trashed = set()
         if not restore:
             targets = self._top_level_paths(target for _, _, target in restored)
             for target in targets:
@@ -3789,8 +4195,12 @@ class Library(glass.GlassWindow):
                     continue
                 try:
                     self._trash_path(target)
+                    trashed.add(target)
                 except OSError as exc:
                     errors.append(f'{target.name} — {exc}')
+        self._update_favorite_paths([
+            (original, None if any(target.is_relative_to(path) for path in trashed) else target)
+            for original, _, target in restored])
         if not self._closed:
             self.refresh(folder=restored_folder or self._open_folder, preserve_selection=restored_folder is None)
         if errors:
@@ -3798,7 +4208,10 @@ class Library(glass.GlassWindow):
                          '\n'.join(errors))
 
     def _undo_deletions(self):
-        self._finish_pending_deletions(restore=True)
+        if self._pending_deletions:
+            self._finish_pending_deletions(restore=True)
+        elif self._unstarred:
+            self._restore_stars()
 
     def _commit_deletions(self):
         self._finish_pending_deletions(restore=False)
@@ -3806,8 +4219,8 @@ class Library(glass.GlassWindow):
     def _move_paths(self, paths, folder):
         self._transfer_paths(paths, folder, move=True)
 
-    def _transfer_paths(self, paths, folder, *, move):
-        if not paths:
+    def _transfer_paths(self, paths, folder, *, move, clipboard=None):
+        if not paths or self._transferring:
             return set()
         if self._trim_in_progress:
             show_warning(self, 'ClipTool', 'Дождитесь сохранения клипа.')
@@ -3820,11 +4233,14 @@ class Library(glass.GlassWindow):
         errors = []
         destinations = set()
         resolved_folder = folder.resolve()
+        library_root = self._configured_library_root()
+        directory_sources = {path for path in sources if path.is_dir()}
         for path in sources:
             destination = folder / path.name
-            resolved_path = path.resolve()
-            if path.is_dir() and (resolved_path == resolved_folder or resolved_path in resolved_folder.parents):
-                errors.append(f'{path.name} — папку нельзя поместить в неё же или в её подпапку.')
+            if path in directory_sources and resolved_folder != library_root:
+                errors.append(f'{path.name} — папки можно переносить и копировать только в корень библиотеки.')
+            elif path in directory_sources and resolved_folder.is_relative_to(path.resolve()):
+                errors.append(f'{path.name} — папку нельзя поместить в неё же.')
             elif not path.exists():
                 errors.append(f'{path.name} — исходный файл или папка больше не существует.')
             elif destination.name.casefold() in destinations or os.path.lexists(destination):
@@ -3836,36 +4252,39 @@ class Library(glass.GlassWindow):
         if errors:
             show_warning(self, action, '\n'.join(errors))
             return set()
-        if any(path.is_dir() for path in sources):
+        if directory_sources:
             self._commit_deletions()
         if move and self.path and any(self.path == path or path in self.path.parents for path in sources):
             self.select(None)
-        done = set()
-        for path in sources:
-            destination = folder / path.name
-            try:
-                if os.path.lexists(destination):
-                    raise FileExistsError('В папке назначения уже есть такой объект.')
-                if move:
-                    shutil.move(str(path), str(destination))
-                else:
-                    with tempfile.TemporaryDirectory(prefix='.cliptool-copy-', dir=folder) as temp:
-                        staged = Path(temp) / path.name
-                        if path.is_dir():
-                            shutil.copytree(path, staged, symlinks=True)
-                        else:
-                            shutil.copy2(path, staged)
-                        staged.rename(destination)
-                done.add(path)
-            except OSError as exc:
-                errors.append(f'{path.name} — {exc}')
-        if done:
-            self.refresh(folder=folder)
-        else:
-            self._sync_clip()
-        if errors:
-            show_warning(self, action, '\n'.join(errors))
-        return done
+        self._transferring = True
+        self.setEnabled(False)
+        self._stop_prefetch()
+        def work():
+            done = set()
+            for path in sources:
+                destination = folder / path.name
+                try:
+                    if os.path.lexists(destination):
+                        raise FileExistsError('В папке назначения уже есть такой объект.')
+                    if move and path.is_dir():
+                        shutil.move(str(path), str(destination))
+                    elif move and path.drive.casefold() == destination.drive.casefold():
+                        path.rename(destination)
+                    else:
+                        with tempfile.TemporaryDirectory(prefix='.cliptool-copy-', dir=folder) as temp:
+                            staged = Path(temp) / path.name
+                            if path.is_dir():
+                                shutil.copytree(path, staged, symlinks=True)
+                            else:
+                                shutil.copy2(path, staged)
+                            staged.rename(destination)
+                        if move:
+                            path.unlink()
+                    done.add(path)
+                except Exception as exc:
+                    errors.append(f'{path.name} — {exc}')
+            self.transfer_ready.emit((folder, move, clipboard, done, action, errors))
+        threading.Thread(target=work, name='ClipTool-transfer', daemon=True).start()
 
     def reveal_folder(self, item, *_):
         path = item.data(C.Qt.ItemDataRole.UserRole)
@@ -3942,6 +4361,7 @@ class Library(glass.GlassWindow):
             self.title.setToolTip('')
             self.name.clear()
             self.preview_layer.show()
+            self._schedule_thumbnails()
             return
 
         self.path = Path(item.data(C.Qt.ItemDataRole.UserRole))
@@ -4025,6 +4445,14 @@ class Library(glass.GlassWindow):
         if not self._preview_has_frame:
             self._set_preview_image(image, native_size)
 
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == C.QEvent.Type.WindowStateChange and hasattr(self, '_thumbnail_timer'):
+            if self.isMinimized():
+                self._stop_prefetch()
+            else:
+                self._schedule_thumbnails()
+
     def _stop_prefetch(self):
         self._thumbnail_timer.stop()
         self._prefetch_timer.stop()
@@ -4039,10 +4467,13 @@ class Library(glass.GlassWindow):
 
     def _run_prefetch(self, *, decode=True):
         """Read visible thumbnails off the GUI thread. Decode misses after scrolling stops."""
-        if self._closed or self._deleting_folders or not self.files.isVisible() or not self.files.count():
+        if self._closed or self._deleting_folders or self._transferring or not self.files.isVisible() or not self.files.count():
             return
-        decode = (decode and not self._trim_in_progress
-                  and self.player.playbackState() != self.player.PlaybackState.PlayingState)
+        if self.isMinimized() or not self.isVisible():
+            return
+        decode = (decode and not self._trim_in_progress and not self.files.verticalScrollBar().isSliderDown()
+                  and self.files._wheel_scroll.state() != C.QAbstractAnimation.State.Running)
+        playing = self.player.playbackState() == self.player.PlaybackState.PlayingState
         if self._thumbnail_jobs:
             if not decode and self._prefetch_decoding:
                 self._cancel_thumbnail_jobs()
@@ -4062,7 +4493,7 @@ class Library(glass.GlassWindow):
                 first_row = index.row()
                 break
         end = min(self.files.count(), first_row + viewport.height() // pitch + 2)
-        rows = [*range(first_row, end), *range(end, min(end + 2, self.files.count())),
+        rows = [*range(first_row, end), *range(end, min(end + (2 if playing else 6), self.files.count())),
                 *range(first_row - 1, max(-1, first_row - 3), -1)]
         requests = []
         for row in rows:
@@ -4077,9 +4508,12 @@ class Library(glass.GlassWindow):
             return
 
         queue = SimpleQueue()
-        for request in requests:
-            queue.put(request)
-        worker_count = min(len(requests), self.THUMBNAIL_WORKERS) if decode else 1
+        batch_size = 3 if decode and not playing and len(requests) >= 5 else 1
+        for offset in range(0, len(requests), batch_size):
+            queue.put(requests[offset:offset + batch_size])
+        worker_count = min(len(requests), self.THUMBNAIL_WORKERS) if decode and not playing else 1
+        if batch_size > 1:
+            worker_count = min(worker_count, 2)
         while decode and len(self._thumbnail_decoders) < worker_count:
             self._thumbnail_decoders.append(ThumbnailDecoder(self))
         self._prefetch_decoding = decode
@@ -4093,24 +4527,39 @@ class Library(glass.GlassWindow):
             try:
                 while not process.cancelled:
                     try:
-                        request = queue.get_nowait()
+                        group = queue.get_nowait()
                     except Empty:
                         break
-                    _, path, stamp = request
-                    image = cache.thumbnail(path, stamp)
-                    if image.isNull():
-                        if not decode:
-                            continue
-                        try:
-                            image, _ = grab_first_frame(ffmpeg, path, process, flags, thumbnail=True)
-                        except (OSError, subprocess.TimeoutExpired):
-                            image = None
-                        if image is None and not process.cancelled:
-                            image = decoder.read(path, process)
-                        if image is not None and not process.cancelled:
-                            cache.store(path, image, thumbnail=True, modified=stamp)
-                    if not process.cancelled:
-                        bus.thumbnail_ready.emit(request, image)
+                    missing = []
+                    for request in group:
+                        if process.cancelled:
+                            return
+                        _, path, stamp = request
+                        image = cache.thumbnail(path, stamp)
+                        if not image.isNull():
+                            bus.thumbnail_ready.emit(request, image)
+                        elif decode:
+                            missing.append(request)
+                    if not missing or process.cancelled:
+                        continue
+                    images = thumbnail_strip(ffmpeg, missing, process, flags) if len(missing) > 1 else None
+                    for i, request in enumerate(missing):
+                        if process.cancelled:
+                            return
+                        _, path, stamp = request
+                        if images:
+                            image = images[i]
+                        else:
+                            try:
+                                image, _ = grab_first_frame(ffmpeg, path, process, flags, thumbnail=True)
+                            except (OSError, subprocess.TimeoutExpired):
+                                image = None
+                            if image is None and not process.cancelled:
+                                image = decoder.read(path, process)
+                        if not process.cancelled:
+                            bus.thumbnail_ready.emit(request, image)
+                            if image is not None:
+                                cache.store(path, image, thumbnail=True, modified=stamp)
             except RuntimeError:
                 pass  # The library can close while the worker is finishing.
             finally:
@@ -4342,8 +4791,8 @@ class Library(glass.GlassWindow):
         low_ms, high_ms = self.seek.values()
         low_ms = max(0, min(int(low_ms), duration_ms))
         high_ms = max(low_ms, min(int(high_ms), duration_ms))
-        # Qt can report duration a few milliseconds differently from FFmpeg.
-        time_changed = low_ms > 50 or high_ms < duration_ms - 50
+        # Compare with the slider's original range, including single-frame edits.
+        time_changed = low_ms > 0 or high_ms < self.seek.maximum()
         if time_changed and high_ms - low_ms < 300:
             show_warning(
                 self, 'Обрезка клипа',
@@ -4441,7 +4890,7 @@ class Library(glass.GlassWindow):
                     cmd += ['-t', f'{duration_seconds:.3f}']
 
                 if has_edit:
-                    # Re-encode edited clips for frame-accurate cuts and reliable A/V sync.
+                    # Reuse video packets only on verified keyframe boundaries.
                     # The optional audio map also supports clips without an audio stream.
                     cmd += ['-map', '0:v:0', '-map', '0:a?', '-sn', '-dn']
                     if crop_values:
@@ -4451,6 +4900,7 @@ class Library(glass.GlassWindow):
                     audio = ['-c:a', 'aac', '-b:a', '192k'] if time_changed else ['-c:a', 'copy']
                     result = core.encode_trim(
                         cmd, tmp, core.capture_flags(cfg), hardware=hardware,
+                        copy_start_ms=low_ms if time_changed and not crop_values else None,
                         audio_args=[*audio, '-map_metadata', '0', '-movflags', '+faststart'])
                     if result.returncode != 0:
                         details = (result.stderr or result.stdout or '').strip()
@@ -4483,7 +4933,7 @@ class Library(glass.GlassWindow):
 
     def _release_if_closed(self):
         if (self._closed and self.owner.library is self
-                and not (self._trim_in_progress or self._preview_jobs or self._thumbnail_jobs)):
+                and not (self._transferring or self._trim_in_progress or self._preview_jobs or self._thumbnail_jobs)):
             W.QApplication.instance().removeEventFilter(self)
             self.player.setVideoOutput(None)
             self.player.setAudioOutput(None)
@@ -4492,6 +4942,9 @@ class Library(glass.GlassWindow):
 
     def closeEvent(self, e):
         self._closed = True
+        self._forget_stars()
+        self._cancel_scan('folders')
+        self._cancel_scan('files')
         self._stop_prefetch()
         self._commit_deletions()
         self._folder_refresh_timer.stop()
@@ -4763,7 +5216,7 @@ class MonitorPicker(W.QWidget):
 
 
 class ReplayIndicator(W.QWidget):
-    """Draggable topmost replay indicator with configurable corner, monitor, size and color."""
+    """Draggable on-screen capture status shared by replay and recording."""
     positionChanged = C.Signal(int, int, str)
     MAX_TRANSPARENCY = 90
 
@@ -4772,6 +5225,11 @@ class ReplayIndicator(W.QWidget):
                          C.Qt.WindowType.WindowStaysOnTopHint | C.Qt.WindowType.NoDropShadowWindowHint)
         self._enabled = True
         self._active = True
+        self._status = 'off'
+        self._excluded_hwnd = None
+        self._pulse = C.QTimer(self)
+        self._pulse.setInterval(125)
+        self._pulse.timeout.connect(self.update)
         self._size = 34
         self._color = 'white'
         self._transparency = 0
@@ -4796,7 +5254,7 @@ class ReplayIndicator(W.QWidget):
         self.setFixedSize(self._size, self._size)
         self.setAttribute(C.Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(C.Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setWindowTitle('ClipTool replay status')
+        self.setWindowTitle('ClipTool capture status')
         self.setCursor(C.Qt.CursorShape.OpenHandCursor)
         self._apply_window_flags()
 
@@ -4959,8 +5417,23 @@ class ReplayIndicator(W.QWidget):
                 return pos, self._target_display()
         return event.globalPosition().toPoint(), self._target_display()
 
-    def set_state(self, enabled, visible=True, cfg=None):
-        enabled, visible = bool(enabled), bool(visible)
+    def _exclude_from_capture(self):
+        if os.name != 'nt' or sys.getwindowsversion().build < 19041:
+            return False
+        hwnd = int(self.winId())
+        if hwnd != self._excluded_hwnd:
+            exclude = ctypes.windll.user32.SetWindowDisplayAffinity
+            exclude.argtypes = [wintypes.HWND, wintypes.DWORD]
+            exclude.restype = wintypes.BOOL
+            if not exclude(hwnd, 0x11):  # WDA_EXCLUDEFROMCAPTURE
+                return False
+            self._excluded_hwnd = hwnd
+        return True
+
+    def set_state(self, status, visible=True, cfg=None):
+        status_changed = status != self._status
+        self._status = status
+        enabled, visible = status != 'off', bool(visible)
         cfg = cfg or {}
         self._active, self._enabled = enabled, visible
         self._corner = str(cfg.get('indicator_corner', 'bottom_right'))
@@ -4975,22 +5448,29 @@ class ReplayIndicator(W.QWidget):
         self.set_locked(bool(cfg.get('indicator_locked', False)))
         self.set_size(cfg.get('indicator_size', 34), animate=True)
         if not visible or not enabled:
+            self._pulse.stop()
             if self.isVisible():
                 self.hide()
             self._drag_start = self._drag_anchor = self._drag_result = None
             self._last_target = None
             return
+        if self._drag_start is None:
+            self._move_to_target()
+        if not self._exclude_from_capture():
+            self._pulse.stop()
+            self.hide()
+            return
         if not self.isVisible():
-            if self._drag_start is None:
-                self._move_to_target()
             self.show()
             self.raise_()
             self._apply_window_flags()
             self._last_target = None
-        elif color_changed:
+        elif color_changed or status_changed:
             self.update()
-        if self._drag_start is None:
-            self._move_to_target()
+        if status != 'recording':
+            self._pulse.stop()
+        elif not self._pulse.isActive():
+            self._pulse.start()
 
     def mousePressEvent(self, event):
         if not self._locked and event.button() == C.Qt.MouseButton.LeftButton:
@@ -5061,6 +5541,21 @@ class ReplayIndicator(W.QWidget):
         inset = max(5, int(s * .25))
         inner = C.QRectF(inset, inset, s - 2 * inset, s - 2 * inset)
         base = G.QColor('#ffffff' if is_white else '#000000')
+        if self._status == 'recording':
+            base = G.QColor('#ff4d61' if int(time.monotonic() * 4) % 4 < 2 else '#ef3349')
+        elif self._status in ('paused', 'saved'):
+            pen = G.QPen(G.QColor('#ffc65c' if self._status == 'paused' else '#52df95'),
+                         max(2, s * .09), C.Qt.PenStyle.SolidLine,
+                         C.Qt.PenCapStyle.RoundCap, C.Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            if self._status == 'paused':
+                for x in (.41, .59):
+                    p.drawLine(C.QPointF(s * x, s * .34), C.QPointF(s * x, s * .66))
+            else:
+                p.drawPolyline(G.QPolygonF([C.QPointF(s * .32, s * .51),
+                                            C.QPointF(s * .45, s * .64),
+                                            C.QPointF(s * .69, s * .36)]))
+            return
         p.setPen(G.QPen(inner_edge, max(1.4, s * .045)))
         p.setBrush(base)
         p.drawEllipse(inner)
@@ -5242,6 +5737,8 @@ class ClipToast(W.QWidget):
         painter.drawRoundedRect(C.QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 14, 14)
 
     def display(self, text, error=False, ms=2500):
+        if ms is not None:
+            ms = min(ms, 3600 if error else 2200)
         cfg = self.cfg_source() if self.cfg_source else {}
         screens = popup_screens(cfg)
         self._present(text, error, ms, *screens[0])
@@ -5390,8 +5887,8 @@ class AnimatedSlider(W.QSlider):
         if self._motion.state() == C.QAbstractAnimation.State.Running:
             option.sliderPosition = option.sliderValue = round(self._position)
         handle = style.subControlRect(control, option, handle_control, self)
-        radius = 7.5
-        left, right = radius, self.width() - radius
+        radius = max(1., min(7.5, (min(self.width(), self.height()) - 2) / 2))
+        left, right = radius + 1, self.width() - radius - 1
         center_x = max(left, min(right, C.QRectF(handle).center().x()))
         center_y = self.height() / 2
         if self.isEnabled():
@@ -5537,6 +6034,10 @@ def draw_icon_label(painter, rect, icon, icon_size, text, font, color, *, left=N
 
 
 class NavigationButton(W.QPushButton):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.setFocusPolicy(C.Qt.FocusPolicy.TabFocus)
+
     def paintEvent(self, event):
         option = W.QStyleOptionButton()
         self.initStyleOption(option)
@@ -5570,6 +6071,10 @@ class QuickTabBar(W.QTabBar):
 
 
 class LibraryButton(W.QPushButton):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.setFocusPolicy(C.Qt.FocusPolicy.TabFocus)
+
     def paintEvent(self, event):
         light = glass.is_light()
         active = self.underMouse() or self.hasFocus() or self.isDown()
@@ -5652,10 +6157,18 @@ def diagnostic_rows(owner, geometry=None):
     if key not in geometry:
         geometry.clear()
         selected = core.parse_monitor_selection(cfg['monitor_mode'])
-        sizes, positions = core._multi_layout(selected, core.monitor_rects(), cfg['height'])
-        if positions is None:
+        wgc_size = next((re.match(r'cliptool_wgc=w=(\d+):h=(\d+):', arg)
+                         for arg in cmd if arg.startswith('cliptool_wgc=')), None)
+        rects = core.monitor_rects()
+        if wgc_size:
+            geometry[key] = f'{wgc_size[1]} × {wgc_size[2]}'
+        elif not all(rects.get(i) and min(rects[i][2:]) >= 2 for i in selected):
             geometry[key] = f"{cfg['height']}p"
+        elif len(selected) == 1:
+            width, height = core.single_capture_size(*rects[selected[0]][2:], int(cfg['height']))
+            geometry[key] = f'{width} × {height}'
         else:
+            sizes, positions = core._multi_layout(selected, rects, cfg['height'])
             width = max(x + w for (x, _), (w, _) in zip(positions, sizes))
             height = max(y + h for (_, y), (_, h) in zip(positions, sizes))
             geometry[key] = f'{width} × {height}'
@@ -5760,6 +6273,10 @@ class Main(glass.GlassWindow):
         self._tray_key = None
         self._tray_title = None
         self.replay_indicator = ReplayIndicator()
+        self._indicator_saved = C.QTimer(self)
+        self._indicator_saved.setSingleShot(True)
+        self._indicator_saved.setInterval(2000)
+        self._indicator_saved.timeout.connect(self._refresh_capture_indicator)
         self.replay_indicator.positionChanged.connect(self._save_indicator_position)
         indicator_id = cfg.get('indicator_monitor_id')
         if indicator_id:
@@ -5771,6 +6288,9 @@ class Main(glass.GlassWindow):
             if indicator_id:
                 cfg['indicator_monitor_id'] = indicator_id
                 self.persist()
+        self._record_command = None
+        self._audio_scan = False
+        self._next_audio_check = 0.0
         self._clip_busy = False
         self._reported_capture_error = None
         self._update_busy = self._update_silent = self._update_downloading = False
@@ -5802,7 +6322,7 @@ class Main(glass.GlassWindow):
         self._restart_timer.setSingleShot(True)
         self._restart_timer.timeout.connect(self._begin_engine_restart)
         self.setWindowTitle(f'ClipTool {updater.APP_VERSION}')
-        self.setMinimumSize(780, 500)
+        self.setMinimumHeight(500)
         available = self.screen().availableGeometry()
         self.resize(min(1088, available.width() - 24), min(700, available.height() - 28))
 
@@ -5996,6 +6516,8 @@ class Main(glass.GlassWindow):
             return
         if self.nav_stack.currentIndex() == index and self.nav_buttons[index].isChecked():
             return
+        if index == 2:
+            self._scan_audio_devices()
         self.nav_stack.setCurrentIndex(index)
         self.page_title.setText(self.page_titles[index])
         current = self.nav_stack.currentWidget()
@@ -6050,7 +6572,7 @@ class Main(glass.GlassWindow):
 
     def choice(self, form, label, key, items):
         c = DetailCombo(tooltips=key not in ('save_notify', 'popup_monitor'))
-        c.setFixedHeight(SETTINGS_CONTROL_HEIGHT)
+        c.setFixedHeight(max(SETTINGS_CONTROL_HEIGHT, c.fontMetrics().height() + 10))
         c.setMinimumWidth(0)
         c.setSizePolicy(W.QSizePolicy.Policy.Expanding, W.QSizePolicy.Policy.Fixed)
         for text, val in items:
@@ -6249,12 +6771,21 @@ class Main(glass.GlassWindow):
                         'Следующий клип начинается после предыдущего, чтобы один и тот же момент не сохранился дважды.',
                         inline=True)
 
+    def _scan_audio_devices(self):
+        if self._audio_scan:
+            return
+        self._audio_scan = True
+        def scan():
+            try:
+                devices = list_devices()
+            except Exception:
+                devices = None
+            self.bus.event.emit('audio_choices', devices)
+        threading.Thread(target=scan, name='ClipTool-devices', daemon=True).start()
+
     def audio_form(self, layout):
         dev = self.group(layout, 'Устройства')
-        try:
-            mics, speakers = list_devices()
-        except Exception:
-            mics, speakers = [], []
+        mics, speakers = [], []
         for key, label, items in [('mic_device', 'Микрофон', mics), ('speaker_device', 'Динамики', speakers)]:
             current = self.cfg.get(key, '')
             items = list(dict.fromkeys(items + ([current] if current else [])))
@@ -6346,7 +6877,7 @@ class Main(glass.GlassWindow):
         diagnostics.addWidget(button)
         diagnostics.addStretch(1)
         capture.addRow(diagnostics)
-        indicator = self.group(layout, 'Индикатор мгновенного повтора')
+        indicator = self.group(layout, 'Индикатор состояния')
         self.check(indicator, 'Показывать индикатор', 'show_replay_indicator')
         indicator_lock = self.check(indicator, 'Закрепить индикатор', 'indicator_locked')
         indicator_lock.toggled.connect(self._set_indicator_settings_enabled)
@@ -6762,6 +7293,10 @@ class Main(glass.GlassWindow):
                     self.engine.stop()
                     if replay_on:
                         self.engine.start(video=True, audio=True)
+                elif 'recover_audio' in keys and not (video_changed or replay_changed):
+                    audio = self.engine.audio
+                    if replay_on and audio:
+                        audio.recover_streams()
                 elif video_changed or replay_changed:
                     if replay_on:
                         self.engine.stop_video()
@@ -7006,6 +7541,7 @@ class Main(glass.GlassWindow):
         state = self.recorder.state
         finalizing = bool(self.recorder.finalizing)
         active = state in (rec.RECORDING, rec.PAUSED)
+        finalizing = finalizing or bool(self._record_command)
         idle = state == rec.IDLE and not finalizing
         for key in ('rec_height', 'rec_fps', 'rec_bitrate_kbps', 'rec_monitor_mode'):
             self._set_record_control_enabled(self.fields[key], not active)
@@ -7030,6 +7566,8 @@ class Main(glass.GlassWindow):
             self._set_button_accent(stop, active and not finalizing)
 
     def record_start(self):
+        if self._record_command:
+            return
         if self._clip_busy or self.recorder.finalizing:
             self.show_tray_warning('ClipTool', 'Дождитесь окончания сохранения.')
             return
@@ -7058,15 +7596,27 @@ class Main(glass.GlassWindow):
         self.update_record_buttons()
 
     def record_stop(self):
-        self.recorder.stop()
-        self.update_record_buttons()
+        self._run_record_command('stop')
 
     def record_pause(self):
-        if self.recorder.state != rec.IDLE:
-            if not self.recorder.toggle_pause():
-                reason = self.recorder.start_error or 'Не удалось продолжить запись.'
-                self.record_toast.display(reason, error=True, ms=5000)
+        self._run_record_command('pause')
+
+    def _run_record_command(self, command):
+        if self.recorder.state == rec.IDLE or self._record_command:
+            return
+        self._record_command = command
         self.update_record_buttons()
+        def work():
+            error = ''
+            try:
+                if command == 'stop':
+                    self.recorder.stop()
+                elif not self.recorder.toggle_pause():
+                    error = self.recorder.start_error or 'Не удалось изменить состояние записи.'
+            except Exception as exc:
+                error = str(exc)
+            self.bus.event.emit('record_command_done', error)
+        threading.Thread(target=work, name='ClipTool-record-control', daemon=True).start()
 
     def _set_indicator_settings_enabled(self, locked):
         locked = as_bool(locked)
@@ -7134,6 +7684,34 @@ class Main(glass.GlassWindow):
             self.tray.setToolTip(title)
             self._tray_title = title
 
+    def _refresh_capture_indicator(self, capture=None):
+        state = self.recorder.state
+        if state == rec.RECORDING:
+            status = 'recording'
+        elif state == rec.PAUSED:
+            status = 'paused'
+        elif self._indicator_saved.isActive():
+            status = 'saved'
+        else:
+            if capture is None:
+                capture = self.engine.capture_state()
+            replay = self.cfg.get('replay_enabled', True) and capture == 'recording'
+            status = 'replay' if replay and not self._restart_running else 'off'
+        self.replay_indicator.set_state(status, self.cfg.get('show_replay_indicator', True), self.cfg)
+
+    def _check_audio_streams(self):
+        now = time.monotonic()
+        if (now < self._next_audio_check or self._restart_running or self._clip_busy
+                or self.recorder.finalizing or self.recorder.state != rec.IDLE):
+            return
+        self._next_audio_check = now + 5
+        audio = self.engine.audio
+        if not audio or not self.cfg.get('replay_enabled'):
+            return
+        if audio.needs_recovery():
+            self._next_audio_check = now + 30
+            self._schedule_engine_restart({'recover_audio'})
+
     def tick(self):
         window_visible = self.isVisible() and not self.isMinimized()
         recording = self.recorder.state == rec.RECORDING
@@ -7149,11 +7727,10 @@ class Main(glass.GlassWindow):
                 self._reported_capture_error = message
         else:
             self._reported_capture_error = None
-        self.replay_indicator.set_state(
-            self.cfg.get('replay_enabled', True) and capture == 'recording'
-            and self.recorder.state == rec.IDLE and not self._restart_running,
-            bool(self.cfg.get('show_replay_indicator', True)),
-            self.cfg)
+        self._refresh_capture_indicator(capture)
+        if self._record_command:
+            return
+        self._check_audio_streams()
         if not window_visible:
             return
         self.update_record_buttons()
@@ -7183,6 +7760,25 @@ class Main(glass.GlassWindow):
             self.record_stop()
         elif k == 'pause':
             self.record_pause()
+        elif k == 'audio_choices':
+            self._audio_scan = False
+            if v is not None:
+                for key, names in zip(('mic_device', 'speaker_device'), v):
+                    combo = self.fields[key]
+                    selected = self.cfg.get(key) or ''
+                    with C.QSignalBlocker(combo):
+                        combo.clear()
+                        combo.addItem('Системное по умолчанию', '')
+                        for device in dict.fromkeys([*names, selected]):
+                            if device:
+                                combo.addItem(device, device)
+                        combo.setCurrentIndex(max(0, combo.findData(selected)))
+                        combo.setToolTip(combo.currentText())
+        elif k == 'record_command_done':
+            self._record_command = None
+            self.update_record_buttons()
+            if v:
+                self.record_toast.display(v, error=True, ms=5000)
         elif k == 'record':
             state, info = v
             if info.get('path') and not info.get('restored') and not str(self.cfg.get('rec_dir') or '').strip():
@@ -7196,7 +7792,7 @@ class Main(glass.GlassWindow):
             popup = self.cfg.get('save_notify', 'both') in ('popup', 'both')
             text = None
             if state == rec.RECORDING:
-                self.replay_indicator.set_state(False, self.cfg.get('show_replay_indicator', True), self.cfg)
+                self._indicator_saved.stop()
                 text = 'Запись продолжена' if previous == rec.PAUSED else 'Запись началась'
             elif state == rec.PAUSED:
                 # На паузе окошко не показываем; убираем то, что могло ещё висеть
@@ -7206,6 +7802,8 @@ class Main(glass.GlassWindow):
                 text = 'Запись остановлена, сохраняю…'
             elif info.get('path'):
                 text = 'Запись восстановлена' if info.get('restored') else 'Запись сохранена'
+                if not info.get('restored') and self.recorder.state == rec.IDLE:
+                    self._indicator_saved.start()
             elif info.get('error'):
                 text = ('Не удалось восстановить запись: ' if info.get('restored') else 'Запись не сохранилась: ') + str(info['error'])
             if info.get('restored'):
@@ -7222,6 +7820,7 @@ class Main(glass.GlassWindow):
                     self.record_toast.display(text, error=alert, ms=6000 if alert else 3000)
                 else:
                     self.record_toast.hide()
+            self._refresh_capture_indicator()
             self.refresh_tray()
             self.update_record_buttons()
             if state == rec.IDLE and self.recorder.state == rec.IDLE:
@@ -7247,6 +7846,9 @@ class Main(glass.GlassWindow):
             self._clip_busy = False
             self.update_record_buttons()
             self._clip_flash_until = time.monotonic() + 2.0 if ok else 0.0
+            if ok:
+                self._indicator_saved.start()
+                self._refresh_capture_indicator()
             self.refresh_tray()
             self.status.setText(text)
             alert = not ok or bool(len(outputs) > 1 and outputs[1])
@@ -7355,6 +7957,10 @@ class Main(glass.GlassWindow):
         self.tray.showMessage(title, text, G.QIcon(warning_pixmap(size=48)))
 
     def _exit_blocker(self):
+        if self._record_command:
+            return 'Дождитесь завершения операции записи.'
+        if self.library is not None and self.library._transferring:
+            return 'Дождитесь окончания переноса файлов.'
         if self.library is not None and self.library._trim_in_progress:
             return 'Дождитесь окончания обрезки видео.'
         if self.recorder.state != rec.IDLE or self.recorder.finalizing:

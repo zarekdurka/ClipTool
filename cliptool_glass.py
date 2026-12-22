@@ -660,7 +660,7 @@ QMenu#monitorPickerMenu QCheckBox#monitorCheck {{
 }}
 QPushButton#navButton {{
     color:{main_ink};font-size:19px;font-weight:400;text-align:left;background:transparent;
-    border:1px solid transparent;border-radius:14px;padding:0 19px;min-height:55px;max-height:55px;
+    border:1px solid transparent;border-radius:14px;padding:0 19px;min-height:53px;max-height:53px;
 }}
 QPushButton#navButton:hover {{background:{rail_hover};}}
 QPushButton#navButton:checked,QPushButton#navButton[navActive="true"] {{
@@ -674,7 +674,7 @@ QPushButton#ghostButton {{
 QPushButton#ghostButton:hover {{background:{hover};border-color:{accent};}}
 QWidget#main QPushButton#openLibraryButton {{
     background:{'rgba(255,255,255,155)' if light else 'rgba(121,66,156,53)'};color:{main_ink};
-    border:1px solid {button_edge};border-radius:11px;font-size:18px;font-weight:600;padding:0 14px;min-height:45px;max-height:45px;
+    border:1px solid {button_edge};border-radius:11px;font-size:18px;font-weight:600;padding:0 14px;min-height:43px;max-height:43px;
 }}
 QWidget#main QPushButton#openLibraryButton:hover,QWidget#main QPushButton#openLibraryButton:focus {{
     background:{row_hover};border-color:{row_focus};
@@ -682,7 +682,7 @@ QWidget#main QPushButton#openLibraryButton:hover,QWidget#main QPushButton#openLi
 QGroupBox {{background:{surface};border:1px solid {edge};border-radius:15px;}}
 QGroupBox::title {{color:{muted};font-weight:600;}}
 QWidget#main QGroupBox[settingsRows="false"] {{
-    background:{row_surface};border-color:{row_divider};border-radius:13px;margin-top:22px;
+    background:{row_surface};border-color:{row_divider};border-radius:13px;margin:26px 1px 1px;
     color:{main_ink};font-size:17px;font-weight:600;
 }}
 QWidget#main QGroupBox[settingsRows="false"]::title {{color:{main_ink};font-size:18px;font-weight:600;}}
@@ -691,7 +691,7 @@ QWidget#main QGroupBox[settingsRows="false"] QComboBox,
 QWidget#main QGroupBox[settingsRows="false"] QLineEdit,
 QWidget#main QPushButton#assignHotkey {{
     background:transparent;color:{main_ink};border:1px solid {row_divider};border-radius:9px;
-    font-size:19px;font-weight:400;padding:0 32px 0 9px;min-height:35px;
+    font-size:19px;font-weight:400;padding:0 32px 0 9px;min-height:34px;
 }}
 QWidget#main QGroupBox[settingsRows="false"] QLineEdit {{padding:0 9px;}}
 QWidget#main QGroupBox[settingsRows="false"] QComboBox:hover,
@@ -707,14 +707,14 @@ QWidget#main QLabel[themeRole="value"] {{color:{main_ink};font-size:19px;font-we
 QComboBox QAbstractItemView {{font-size:18px;font-weight:400;}}
 QWidget#main QGroupBox#indicatorSettingsBox[locked="true"] {{background:{locked_surface};}}
 QFrame#libraryHeaderDivider {{background:{divider};border:0;}}
-QGroupBox[settingsRows="true"] {{background:{row_surface};border:1px solid {row_edge};border-radius:14px;margin:0;padding:0;}}
+QGroupBox[settingsRows="true"] {{background:{row_surface};border:1px solid {row_edge};border-radius:14px;margin:1px;padding:0;}}
 QGroupBox[settingsRows="true"] QLabel[rowLabel="true"] {{font-size:19px;font-weight:600;color:{main_ink};}}
 QGroupBox[settingsRows="true"] QComboBox,
 QGroupBox[settingsRows="true"] QPushButton#monitorPickerButton {{
     background:transparent;color:{main_ink};border:1px solid transparent;border-radius:9px;
-    font-size:19px;font-weight:400;min-height:47px;max-height:47px;padding:0 32px 0 9px;
+    font-size:19px;font-weight:400;min-height:45px;max-height:45px;padding:0 32px 0 9px;
 }}
-QGroupBox[settingsRows="true"] QPushButton#monitorPickerButton {{padding-left:88px;min-height:47px;max-height:47px;}}
+QGroupBox[settingsRows="true"] QPushButton#monitorPickerButton {{padding-left:88px;min-height:45px;max-height:45px;}}
 QGroupBox[settingsRows="true"] QLineEdit {{font-size:19px;font-weight:400;color:{main_ink};}}
 QGroupBox[settingsRows="true"] QComboBox:hover,
 QGroupBox[settingsRows="true"] QPushButton#monitorPickerButton:hover {{background:{row_hover};}}
@@ -732,7 +732,7 @@ QWidget#main QGroupBox#recordSettingsBox[settingsRows="true"][locked="true"] QPu
 QGroupBox#clipOptionsPanel QWidget#settingCheckRow {{min-height:49px;max-height:49px;}}
 QGroupBox#clipOptionsPanel QSpinBox {{
     background:transparent;color:{main_ink};border:1px solid transparent;border-radius:9px;
-    font-size:19px;font-weight:400;min-height:47px;max-height:47px;padding:0 29px 0 9px;
+    font-size:19px;font-weight:400;min-height:45px;max-height:45px;padding:0 29px 0 9px;
 }}
 QGroupBox#clipOptionsPanel QSpinBox:hover {{background:{row_hover};}}
 QGroupBox#clipOptionsPanel QSpinBox:focus {{border-color:{row_focus};}}
@@ -785,7 +785,7 @@ QWidget#quickPanel QLabel[themeRole="value"] {{color:{main_ink};font-size:16px;f
 QWidget#quickPanel QGroupBox[quickSettings="true"] QComboBox,
 QWidget#quickPanel QGroupBox[quickSettings="true"] QPushButton#monitorPickerButton {{
     background:transparent;border:1px solid transparent;color:{main_ink};border-radius:8px;
-    font-size:16px;font-weight:400;padding:0 31px 0 8px;min-height:28px;max-height:28px;
+    font-size:16px;font-weight:400;padding:0 31px 0 8px;min-height:26px;max-height:26px;
 }}
 QWidget#quickPanel QGroupBox[quickSettings="true"] QLineEdit {{font-size:16px;font-weight:400;color:{main_ink};}}
 QWidget#quickPanel QGroupBox[quickSettings="true"] QComboBox:hover,
@@ -801,7 +801,7 @@ QWidget#quickPanel QGroupBox#recordSettingsBox[quickSettings="true"][locked="tru
 QWidget#quickPanel QPushButton[accent="true"]:enabled {{background:{primary};color:white;border-color:{hot_edge};}}
 QWidget#quickPanel QPushButton[accent="true"]:hover {{background:{primary_hover};}}
 QWidget#quickPanel QPushButton[quickAction="true"] {{
-    font-family:'@UI_FONT@';font-size:15px;font-weight:600;min-height:28px;max-height:28px;padding:0 3px;color:{main_ink};
+    font-family:'@UI_FONT@';font-size:15px;font-weight:600;min-height:26px;max-height:26px;padding:0 3px;color:{main_ink};
 }}
 QWidget#quickPanel QPushButton#quitClipTool {{color:{danger};}}
 QFrame#libraryUndo {{

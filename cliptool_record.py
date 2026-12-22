@@ -433,7 +433,9 @@ class FullRecorder:
                     keep_session = True
             if not parts:
                 raise RuntimeError("ffmpeg не успел записать ни одного кадра")
-            out_dir = recordings_dir(cfg) / game
+            root = recordings_dir(cfg)
+            route = core._ClipFolderName(game, "recording:" + str(game))
+            out_dir, folder_key, routes = core._clip_folder_route(root, route)
             out_dir.mkdir(parents=True, exist_ok=True)
             out = out_dir / (began.strftime("%d.%m.%Y %H-%M-%S") + ".mp4")
             if restoring:
@@ -493,6 +495,7 @@ class FullRecorder:
                         warning = "Запись восстановлена частично. Исходные файлы оставлены на диске."
                         keep_session = True
                 out = core.publish_video(pending, out)
+                core._remember_clip_folder(out_dir, folder_key, routes)
             result = {"path": str(out), "seconds": active}
             if restoring:
                 try:
